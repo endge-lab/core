@@ -29,19 +29,15 @@ export class EndgeUI_Module extends EndgeModule {
 
   // Состояние
   private _zoom: number
-  private _theme: string
+  private _theme: string | null = null
 
   /**
-   * Создаёт UI-модуль с безопасными bootstrap defaults и применяет тему к document.
+   * Создаёт UI-модуль до загрузки пользовательского контекста.
    */
   public constructor() {
     super()
 
     this._zoom = this._DEFAULT_ZOOM
-    this._theme = themeConfig.defaultTheme
-
-    // сразу применим (как immediate watch)
-    this._applyThemeToDocument(this._theme)
   }
 
   /**
@@ -81,6 +77,7 @@ export class EndgeUI_Module extends EndgeModule {
     this._offContext = null
     this._offZoomState = null
     this._offWorkspace = null
+    this._theme = null
   }
 
   //
@@ -100,7 +97,7 @@ export class EndgeUI_Module extends EndgeModule {
     return {
       zoom: this._zoom,
       zoomClass: this.zoomClass,
-      theme: this._theme,
+      theme: this.theme,
       isDark: this.isDark,
 
       isLocalTime: this.isLocalTime,
@@ -220,7 +217,7 @@ export class EndgeUI_Module extends EndgeModule {
    * Возвращает текущую тему.
    */
   public get theme(): string {
-    return this._theme
+    return this._theme ?? themeConfig.defaultTheme
   }
 
   /**
@@ -237,7 +234,7 @@ export class EndgeUI_Module extends EndgeModule {
    * Показывает, активна ли темная тема.
    */
   public get isDark(): boolean {
-    return this._theme === 'dark'
+    return this.theme === 'dark'
   }
 
   /**
@@ -254,7 +251,7 @@ export class EndgeUI_Module extends EndgeModule {
   }
 
   private _syncThemeFromContext(): boolean {
-    if (!Endge.workspace.isLoaded) {
+    if (!Endge.workspace.isLoaded || Endge.context.isApplicationPreferencesPending) {
       return false
     }
 

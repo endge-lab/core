@@ -195,6 +195,16 @@ defineProps<{ flight: FlightLeg; namespace: string }>()
     ]))
   })
 
+  it.each(['timeline-recipe', 'timeline-column', 'timeline-title', 'timeline-marker', 'timeline-tooltip'] as const)(
+    'предлагает время диаграммы в области %s',
+    (scope) => {
+      const complete = (source: string) => resolveComponentSFCExpressionCompletions({ source, cursor: source.length, scope })
+      expect(complete('$timeline.')).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'time' })]))
+      expect(complete('$timeline.time.').map(item => item.label)).toEqual(['now', 'timezone', 'today', 'yesterday', 'tomorrow'])
+      expect(complete('$timeline.time.today.')).toEqual([expect.objectContaining({ label: 'start' })])
+    },
+  )
+
   it('предлагает `$data.metaOf` в expression completion', () => {
     expect(resolveComponentSFCExpressionCompletions({
       source: '$data.',

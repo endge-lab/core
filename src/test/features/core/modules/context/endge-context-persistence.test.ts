@@ -1,4 +1,4 @@
-import type { EndgeWorkspaceStateTransport } from '@/features/core/modules/context/domain/workspace-state.types'
+import type { EndgeWorkspaceStateSnapshot, EndgeWorkspaceStateTransport } from '@/features/core/modules/context/domain/workspace-state.types'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -78,6 +78,74 @@ describe('сохранение EndgeContext', () => {
           expect(new TextEncoder().encode(JSON.stringify(batch)).length).toBeLessThanOrEqual(64 * 1024)
         }
       })
+    }
+    finally {
+      context.reset()
+      configuration.mockRestore()
+    }
+  })
+
+  it('проводит состояние композиции через эффективный драйвер и сохраняет изоляцию фасетов', async () => {
+    const configuration = vi.spyOn(Endge.configuration, 'current', 'get')
+    const documents = new Map<string, Map<string, EndgeWorkspaceStateSnapshot['entries'][number]>>()
+    const transport: EndgeWorkspaceStateTransport = {
+      namespace: 'runtime-state-test',
+      read: async ({ workspace, facets, application }) => ({
+        actorId: 'actor',
+        partition: application ?? workspace,
+        application,
+        resetRevision: 0,
+        entries: [...(documents.get(application ?? JSON.stringify(facets))?.values() ?? [])],
+      }),
+      save: async ({ application, facets }, batch) => {
+        const partition = application ?? JSON.stringify(facets)
+        const entries = documents.get(partition) ?? new Map()
+        documents.set(partition, entries)
+        return {
+          resetRevision: batch.resetRevision,
+          results: batch.operations.map((operation) => {
+            const entry = { key: operation.key, value: operation.value ?? null, deleted: operation.delete === true, revision: 1 }
+            entries.set(entry.key, entry)
+            return { key: entry.key, status: 'saved' as const, entry }
+          }),
+        }
+      },
+    }
+    let context = new EndgeContext_Module()
+    async function open(driver: 'local' | 'backend' | 'disabled', region: string) {
+      context.reset()
+      context = new EndgeContext_Module()
+      configuration.mockReturnValue({ ...TEST_ENDGE_WORKSPACE.configuration, userStateDriver: driver })
+      context.setCurrentWorkspace('workspace-a')
+      context.setCurrentUser('user-a')
+      context.setFacetSelection('region', region)
+      context.setup({ appId: 'test-app', scope: {}, vars: {} })
+      await context.start({ scope: {}, vars: {}, workspaceState: { backend: transport } })
+      return context.createRuntimeStateController({ runtimeId: 'schedule', storageId: 'schedule', workspace: true, persistence: 'local' })
+    }
+    try {
+      const legacy = await open('local', 'east')
+      legacy.set('table:flights', 'sort', ['gate'])
+      const shared = await open('backend', 'east')
+      expect(shared.get('table:flights', 'sort', [])).toEqual(['gate'])
+      shared.set('timeline:flights', 'personal-markers', [{ id: 'arrival', time: 124 }])
+      shared.set('filter:flights', 'state', { active: true })
+      expect(shared.get('table:flights', 'sort', [])).toEqual(['gate'])
+      await vi.waitFor(() => {
+        const stored = [...documents.values()].flatMap(items => [...items.values()]).find(entry => entry.key === 'runtime-state:v2:schedule')
+        expect(stored).toMatchObject({ value: { state: {
+          'timeline:flights': { 'personal-markers': [{ id: 'arrival', time: 124 }] },
+          'filter:flights': { state: { active: true } },
+        } } })
+      })
+      const west = await open('backend', 'west')
+      expect(west.get('timeline:flights', 'personal-markers', [])).toEqual([])
+      const disabled = await open('disabled', 'east')
+      disabled.set('table:flights', 'sort', ['changed'])
+      expect(disabled.get('table:flights', 'sort', [])).toEqual([])
+      const reloaded = await open('backend', 'east')
+      expect(reloaded.get('table:flights', 'sort', [])).toEqual(['gate'])
+      expect(reloaded.get('timeline:flights', 'personal-markers', [])).toEqual([{ id: 'arrival', time: 124 }])
     }
     finally {
       context.reset()

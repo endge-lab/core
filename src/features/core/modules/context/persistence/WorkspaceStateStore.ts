@@ -72,6 +72,7 @@ export class WorkspaceStateStore {
   private _inFlight = new Set<string>()
   private _retryMs = 1000
   private _confirmedSnapshot = false
+  private _loaded = false
   private _error: EndgeWorkspaceStateSyncStatus['error'] = null
 
   public constructor(
@@ -114,9 +115,19 @@ export class WorkspaceStateStore {
     return Object.hasOwn(this._record.values, key) ? this._record.values[key] : undefined
   }
 
-  public getWithLegacy(key: string, readLegacy: () => EndgeJSONValue | undefined): EndgeJSONValue | undefined {
+  public getWithLegacy(key: string, readLegacy: () => EndgeJSONValue | undefined, migrateIndexedDb = false): EndgeJSONValue | undefined {
     const value = this.get(key)
-    if (!this._transport || this._error === 'session' || value !== undefined
+    if (!this._transport) {
+      if (!migrateIndexedDb || !this._loaded || value !== undefined || this._drafts.has(key)) {
+        return value
+      }
+      const legacy = readLegacy()
+      if (legacy !== undefined) {
+        this.set(key, legacy)
+      }
+      return legacy
+    }
+    if (this._error === 'session' || value !== undefined
       || this._drafts.has(key) || this._record.queue.some(op => op.key === key)
       || this._record.snapshot?.entries.some(entry => entry.key === key)
       || (this._record.snapshot?.resetRevision ?? 0) > 0) {
@@ -131,6 +142,7 @@ export class WorkspaceStateStore {
 
   public async load(): Promise<void> {
     await this._persist(() => {}, false)
+    this._loaded = true
     if (this._abort.signal.aborted) {
       return
     }

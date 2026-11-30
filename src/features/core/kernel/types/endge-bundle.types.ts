@@ -1,12 +1,14 @@
 import type { InspectionRecording } from '@/features/core/modules/inspection/types/inspection.types'
 import type { ExecutionBundle } from '@/features/core/modules/program/domain/types/execution-bundle.types'
 import type { ModuleManifest } from '@/features/core/modules/runtime/module/module-artifact'
+import type { TimelinePresetDefinition } from '@/features/core/modules/runtime/module/timeline-preset-definition'
 
 export type DeliveryFacetSelection = Readonly<Record<string, { mode: 'one', identity: string } | { mode: 'all' }>>
 
 export interface DeliveryModule {
   manifest: ModuleManifest
-  js: string
+  js?: string
+  timelinePresets?: TimelinePresetDefinition[]
   css?: string
 }
 

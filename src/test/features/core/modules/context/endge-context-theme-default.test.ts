@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CONTEXT_STORAGE_KEY, LEGACY_THEME_STORAGE_KEY } from '@/features/core/kernel/config/kernel.config'
 import { EndgeContext_Module } from '@/features/core/modules/context/EndgeContext_Module'
+import { EndgeUI_Module } from '@/features/core/modules/ui/EndgeUI_Module'
 import { TEST_ENDGE_WORKSPACE } from '@/test/fixtures/endge-workspace'
 
 const configuration = TEST_ENDGE_WORKSPACE.configuration
@@ -9,6 +10,23 @@ const configuration = TEST_ENDGE_WORKSPACE.configuration
 describe('эффективная тема EndgeContext', () => {
   beforeEach(() => {
     installLocalStorageMock()
+  })
+
+  it('оставляет тему документа при создании UI до boot', () => {
+    const documentElement = {
+      dataset: { endgeTheme: 'light' },
+      classList: { add: vi.fn(), remove: vi.fn() },
+    }
+    vi.stubGlobal('document', { documentElement })
+    try {
+      new EndgeUI_Module().subscribe(() => {})
+      expect(documentElement.dataset.endgeTheme).toBe('light')
+      expect(documentElement.classList.add).not.toHaveBeenCalled()
+      expect(documentElement.classList.remove).not.toHaveBeenCalled()
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('игнорирует предыдущие форматы темы и горячих клавиш', () => {

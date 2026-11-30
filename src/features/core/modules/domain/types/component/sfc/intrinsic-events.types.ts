@@ -107,7 +107,6 @@ export interface TimelineRangeChangedEvent {
 
 export const TIMELINE_CHART_EVENT = event('taskSelected', 'Выбор задачи', 'TimelineTaskSelectedEvent', 'Изменилось выделение задач Timeline.')
 export const TIMELINE_GROUP_EVENT = event('rangeChanged', 'Изменение диапазона времени', 'TimelineRangeChangedEvent', 'Пользователь изменил видимый диапазон группы.')
-export const TIMELINE_FOCUS_TASK_ACTION = 'timeline.focusTask'
 
 const EVENT_CAPABLE_TAGS = [
   'Text',

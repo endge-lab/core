@@ -7,7 +7,7 @@ import { isModuleReference } from './module-reference'
 type Contributions = Map<string, Map<string, unknown>>
 
 interface PreparedModule {
-  reference: string
+  reference: Readonly<ModuleReference>
   instance: ScopedModule
   contributions: Contributions
   visualToken: string
@@ -39,7 +39,7 @@ export class RuntimeModules {
     for (const module of this._visible(scope, before)) {
       const value = module.contributions.get(channel)?.get(key)
       if (value !== undefined) {
-        return { value: value as T, visualToken: module.visualToken }
+        return { value: value as T, visualToken: module.visualToken, reference: module.reference }
       }
     }
     return undefined
@@ -50,7 +50,7 @@ export class RuntimeModules {
     for (const module of this._visible(scope, before)) {
       for (const [name, value] of module.contributions.get(channel) ?? []) {
         if (!entries.has(name)) {
-          entries.set(name, { value: value as T, visualToken: module.visualToken })
+          entries.set(name, { value: value as T, visualToken: module.visualToken, reference: module.reference })
         }
       }
     }
@@ -62,7 +62,7 @@ export class RuntimeModules {
       const module = this._scopes.get(current)?.get(attachment)?.current
       if (module) {
         const value = module.contributions.get(channel)?.get(key)
-        return value === undefined ? undefined : { value: value as T, visualToken: module.visualToken }
+        return value === undefined ? undefined : { value: value as T, visualToken: module.visualToken, reference: module.reference }
       }
     }
     return undefined
@@ -146,7 +146,7 @@ export class RuntimeModules {
       if (!signal || signal.aborted) {
         throw new DOMException('Module scope is inactive.', 'AbortError')
       }
-      if (state.current?.reference === moduleReferenceKey(nextReference)) {
+      if (state.current && moduleReferenceKey(state.current.reference) === moduleReferenceKey(nextReference)) {
         return
       }
       const next = await this._prepare(scope, attachment, nextReference, signal)
@@ -235,7 +235,7 @@ export class RuntimeModules {
       controller.signal.throwIfAborted()
       releaseStyle = artifact.installStyle?.(visualToken)
       committed = true
-      return { reference: moduleReferenceKey(reference), instance, contributions, visualToken, dispose }
+      return { reference: Object.freeze(reference), instance, contributions, visualToken, dispose }
     }
     catch (error) {
       try {

@@ -75,11 +75,13 @@ export class EndgeConfiguration_Module extends EndgeModule<EndgeBootContext> {
       }
     }
     if (JSON.stringify(configuration.defaultRenderers) !== JSON.stringify(this._current.defaultRenderers)
-      || JSON.stringify(configuration.timelinePresets) !== JSON.stringify(this._current.timelinePresets)) {
+      || JSON.stringify(configuration.timelinePresets) !== JSON.stringify(this._current.timelinePresets)
+      || configuration.defaultTimelinePreset !== this._current.defaultTimelinePreset) {
       this._current = {
         ...this._current,
         defaultRenderers: configuration.defaultRenderers,
         timelinePresets: configuration.timelinePresets,
+        defaultTimelinePreset: configuration.defaultTimelinePreset,
       }
       this.notify()
     }

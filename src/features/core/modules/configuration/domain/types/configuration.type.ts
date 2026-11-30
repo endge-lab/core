@@ -74,6 +74,7 @@ export interface EndgeConfiguration {
   defaultSfcAdapterId: string
   defaultRenderers?: Partial<Record<EndgeSFCRendererTag, ModuleRendererReference>>
   timelinePresets?: ModuleTimelinePresetReference[]
+  defaultTimelinePreset?: string
   // Effective triggers, которые наследуют editable-узлы без локальных атрибутов.
   sfcEditing: EndgeSFCEditingConfiguration
   // Фактическое поведение tooltip. Визуальные стили принадлежат CSS и хукам адаптера.

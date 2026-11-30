@@ -21,11 +21,11 @@ import {
   getComponentSFCIntrinsicEventDefinitions,
   listComponentSFCEventCapableTags,
   TIMELINE_CHART_EVENT,
-  TIMELINE_FOCUS_TASK_ACTION,
   TIMELINE_GROUP_EVENT,
 } from '@/features/core/modules/domain/types/component/sfc/intrinsic-events.types'
 import { createEmptyComponentSFCPortManifest } from '@/features/core/modules/domain/types/component/sfc/ports.types'
 import { TABLE_EVENT_DEFINITIONS } from '@/features/core/modules/domain/types/component/sfc/table-events.types'
+import { TIMELINE_NATIVE_EVENT_DEFINITIONS, TIMELINE_RUNTIME_ACTIONS } from '@/features/core/modules/domain/types/component/sfc/timeline-runtime.types'
 
 type ForwardablePort = ComponentSFCComputationPort | ComponentSFCComponentPort | ComponentSFCActionPort | ComponentSFCQueryPort | ComponentSFCEventPort
 
@@ -135,16 +135,16 @@ export function createBuiltInComponentPortManifest(tag: string): ComponentSFCPor
     }))
   }
   if (normalizedTag === 'TimelineChart') {
-    manifest.provides.actions.push({
+    manifest.provides.actions = Object.entries(TIMELINE_RUNTIME_ACTIONS).map(([name, [, inputType, outputType]]) => ({
       kind: 'action',
       role: 'provides',
-      name: TIMELINE_FOCUS_TASK_ACTION,
-      inputType: '{ id: string }',
-      outputType: 'Boolean',
-    })
+      name: `timeline.${name}`,
+      inputType,
+      outputType,
+    }))
   }
   const events = [
-    ...(normalizedTag === 'TimelineChart' ? [TIMELINE_CHART_EVENT] : []),
+    ...(normalizedTag === 'TimelineChart' ? [TIMELINE_CHART_EVENT, ...TIMELINE_NATIVE_EVENT_DEFINITIONS] : []),
     ...(normalizedTag === 'TimelineGroup' ? [TIMELINE_GROUP_EVENT] : []),
     ...getComponentSFCIntrinsicEventDefinitions(normalizedTag),
     ...(normalizedTag === 'Table' ? TABLE_EVENT_DEFINITIONS : []),

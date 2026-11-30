@@ -46,7 +46,10 @@ import { normalizeComponentSFCTableColumnPin } from '@/features/core/modules/com
 import { normalizeComponentSFCTableSort } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-table-sort'
 import { normalizeComponentSFCTableColumnVisibility } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-table-visibility'
 import { DEFAULT_ENDGE_SFC_EDITING_CONFIGURATION } from '@/features/core/modules/domain/component/sfc-editing.config'
-import { TIMELINE_RECIPE_EXPRESSION_PREFIX, timelineRecipeExpressions, validateTimelineRecipeLayout } from '@/features/core/modules/domain/component/timeline-task-recipe'
+import { readTimelineAppearanceSelection, readTimelineGroupAppearance, readTimelineInteractionAppearance, timelineGroupAppearanceExpressions, timelineGroupCellRecipeExpressions, timelineGroupCellTooltipExpressions } from '@/features/core/modules/domain/component/timeline-appearance'
+import { readTimelineGroupingSettings, timelineGroupingExpressions } from '@/features/core/modules/domain/component/timeline-grouping'
+import { isTimelineRecipeTarget, TIMELINE_RECIPE_EXPRESSION_PREFIX, timelineRecipeExpressions, validateTimelineRecipeLayout } from '@/features/core/modules/domain/component/timeline-task-recipe'
+import { readTimelineTooltipSettings, timelineRecipeTooltipExpressions, timelineTooltipExpressions, validateTimelineRecipeTooltips } from '@/features/core/modules/domain/component/timeline-tooltips'
 import { createEmptyComponentDependencies } from '@/features/core/modules/domain/types/component/component-core.types'
 import { createEmptyComponentSFCPortManifest } from '@/features/core/modules/domain/types/component/sfc/ports.types'
 import { isContextSwitchCall, selectContextSwitchNode } from '@/features/core/modules/source/services/compilers/source-expression-compile'
@@ -316,7 +319,7 @@ function compileElementNode(
           `${attribute.range.start}:${attribute.range.end}`,
         ),
     ),
-    context,
+    node.tag === 'TimelineChart' ? { ...context, locals: [...context.locals, '$timeline'] } : context,
     diagnostics,
   )
   const directives = compileDirectives(
@@ -482,6 +485,66 @@ function compileElementNode(
       })
     }
     if (element.tag === 'TimelineChart') {
+      for (const name of ['group-appearance', 'interaction-appearance', 'grouping', 'tooltip-settings'] as const) {
+        const attribute = node.attributes.find(item => item.name === name && item.dynamic)
+        if (!attribute?.value) {
+          continue
+        }
+        try {
+          const literal = readPreviewLiteral(parseExpression(attribute.value))
+          if (!literal.ok) {
+            continue
+          }
+          const groupAppearance = name === 'group-appearance' ? readTimelineGroupAppearance(literal.value) : undefined
+          const expressions = name === 'interaction-appearance'
+            ? readTimelineInteractionAppearance(literal.value).dragAppearance?.rules?.map(rule => rule.when).filter(source => source.trim()) ?? []
+            : name === 'grouping'
+              ? timelineGroupingExpressions(readTimelineGroupingSettings(literal.value))
+              : name === 'tooltip-settings'
+                ? timelineTooltipExpressions(readTimelineTooltipSettings(literal.value))
+                : timelineGroupAppearanceExpressions(groupAppearance ?? {})
+          const locals = [...context.locals, '$group', '$timeline']
+          if (name === 'interaction-appearance' || name === 'tooltip-settings') {
+            locals.push('$task')
+          }
+          if (name === 'tooltip-settings') {
+            locals.push('$value')
+          }
+          for (const expression of expressions) {
+            diagnostics.push(...compileComponentSFCExpression(expression, {
+              props: context.props,
+              locals,
+              sourcePath: `template.${id}.${name}`,
+            }).diagnostics)
+          }
+          if (groupAppearance) {
+            for (const expression of timelineGroupCellRecipeExpressions(groupAppearance)) {
+              diagnostics.push(...compileComponentSFCExpression(expression, {
+                props: context.props,
+                locals: [...locals, '$value'],
+                sourcePath: `template.${id}.${name}`,
+              }).diagnostics)
+            }
+            for (const expression of timelineGroupCellTooltipExpressions(groupAppearance)) {
+              diagnostics.push(...compileComponentSFCExpression(expression, {
+                props: context.props,
+                locals: [...locals, '$value'],
+                sourcePath: `template.${id}.${name}`,
+              }).diagnostics)
+            }
+          }
+        }
+        catch (error) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'sfc-timeline-appearance',
+            message: error instanceof Error ? error.message : String(error),
+            sourcePath: `template.${id}.${name}`,
+            start: attribute.range.start,
+            end: attribute.range.end,
+          })
+        }
+      }
       if (element.props.columns && children.some(child => child.kind === 'element' && child.tag === 'Column')) {
         diagnostics.push({
           severity: 'error',
@@ -536,10 +599,10 @@ function compileTimelineColumn(
   const key = node.directives.find(item => item.name === 'key')
   const columnAttributes = node.attributes.filter(item => item.name !== 'value')
   const props = {
-    ...compileAttributes(columnAttributes, context, diagnostics),
+    ...compileAttributes(columnAttributes, { ...context, locals: [...context.locals, '$timeline'] }, diagnostics),
     ...compileAttributes(
       node.attributes.filter(item => item.name === 'value'),
-      { ...context, locals: [...context.locals, '$group'] },
+      { ...context, locals: [...context.locals, '$group', '$timeline'] },
       diagnostics,
     ),
   }
@@ -569,6 +632,7 @@ export function readComponentSFCTimelineRecipeLayout(source: string) {
   }
   const layout: unknown = JSON.parse(JSON.stringify(result.value))
   validateTimelineRecipeLayout(layout)
+  validateTimelineRecipeTooltips(layout)
   return layout
 }
 
@@ -589,29 +653,48 @@ function compileTimelineTaskRecipe(
       && (child.kind !== 'text' || child.content.trim()))) {
       throw new Error('TimelineTaskRecipe не принимает директивы и дочерние узлы.')
     }
-    const allowed = ['id', 'name', 'kind', 'when', 'recipe']
+    const allowed = ['id', 'name', 'target', 'kind', 'when', 'recipe', 'paused', 'selection-highlight']
     const names = new Set<string>()
     for (const item of node.attributes) {
       if (!allowed.includes(item.name) || names.has(item.name) || item.modifiers.length
-        || item.dynamic !== (item.name === 'when' || item.name === 'recipe')) {
+        || item.dynamic !== (['when', 'recipe', 'selection-highlight'].includes(item.name))) {
         throw new Error(`Некорректный атрибут рецепта "${item.name}".`)
       }
       names.add(item.name)
     }
     const recipeId = attribute('id')
+    const target = attribute('target')
     const kind = attribute('kind')
     const when = attribute('when', true)
     const recipe = attribute('recipe', true)
-    if (!recipeId || (!kind && !when) || !recipe || (names.has('when') && !when)) {
-      throw new Error('Укажите ID, kind или :when и JSON в :recipe.')
+    if (names.has('target') && !isTimelineRecipeTarget(target)) {
+      throw new Error('TimelineTaskRecipe target принимает task, summary или background.')
+    }
+    if (!recipeId || (!target && !kind && !when) || !recipe || (names.has('when') && !when)) {
+      throw new Error('Укажите ID, JSON в :recipe и target, kind или :when.')
+    }
+    if (target) {
+      props.target = { kind: 'literal', value: target }
     }
     const layout = readComponentSFCTimelineRecipeLayout(recipe)
     props.id = { kind: 'literal', value: recipeId }
+    if (names.has('paused')) {
+      props.paused = { kind: 'literal', value: true }
+    }
     props.recipe = { kind: 'literal', value: layout }
-    for (const expression of timelineRecipeExpressions(layout)) {
+    if (names.has('selection-highlight')) {
+      const highlight = readPreviewLiteral(parseExpression(attribute('selection-highlight', true) ?? ''))
+      if (!highlight.ok) {
+        throw new TypeError('Оформление выделения должно быть литералом.')
+      }
+      props['selection-highlight'] = { kind: 'literal', value: readTimelineAppearanceSelection(highlight.value) }
+    }
+    const recipeExpressions = new Set(timelineRecipeExpressions(layout))
+    const tooltipExpressions = timelineRecipeTooltipExpressions(layout)
+    for (const expression of new Set([...recipeExpressions, ...tooltipExpressions])) {
       const result = compileComponentSFCExpression(expression, {
         props: context.props,
-        locals: [...context.locals, '$task', '$group'],
+        locals: [...context.locals, '$task', '$group', '$timeline'],
         sourcePath: `template.${id}.recipe`,
       })
       diagnostics.push(...result.diagnostics)
@@ -623,7 +706,7 @@ function compileTimelineTaskRecipe(
     if (when) {
       const result = compileComponentSFCExpression(when, {
         props: context.props,
-        locals: [...context.locals, '$task', '$group'],
+        locals: [...context.locals, '$task', '$group', '$timeline'],
         sourcePath: `template.${id}.when`,
       })
       diagnostics.push(...result.diagnostics)

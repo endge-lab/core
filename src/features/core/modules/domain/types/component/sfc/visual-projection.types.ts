@@ -1,6 +1,8 @@
 import type { RComponentSFC_IR_Tag } from './ir.types'
 import type { RComponentSFC_SourceRange } from './location.types'
 import type { EndgeSFCEditingConfiguration } from '@/features/core/modules/configuration/domain/types/configuration.type'
+import type { TimelineAppearanceSelection } from '@/features/core/modules/domain/component/timeline-appearance'
+import type { TimelineRecipeTarget } from '@/features/core/modules/domain/component/timeline-task-recipe'
 import type { RComponentDiagnostic } from '@/features/core/modules/domain/types/component/component-core.types'
 import type { TypeSourceDefinition } from '@/features/core/modules/source/domain/types/type-source.types'
 
@@ -371,6 +373,9 @@ export interface ComponentSFCTableVisualProjection {
 }
 
 export interface ComponentSFCTimelineRecipeVisualNode {
+  target?: TimelineRecipeTarget
+  selectionHighlight?: false | TimelineAppearanceSelection
+  paused?: boolean
   id: string
   name: string
   kind: string
