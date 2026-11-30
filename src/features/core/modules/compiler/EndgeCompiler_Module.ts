@@ -78,6 +78,7 @@ import {
   TIMELINE_GROUP_EVENT,
 } from '@/features/core/modules/domain/types/component/sfc/intrinsic-events.types'
 import { TABLE_EVENT_DEFINITIONS } from '@/features/core/modules/domain/types/component/sfc/table-events.types'
+import { TIMELINE_NATIVE_EVENT_DEFINITIONS } from '@/features/core/modules/domain/types/component/sfc/timeline-runtime.types'
 import { collectI18nMessageKeys, compileI18nLocales } from '@/features/core/modules/i18n/services/i18n-catalog'
 import { createEmptyProgramMetadata } from '@/features/core/modules/program/domain/types/program-metadata.types'
 import { compileTypeSource } from '@/features/core/modules/source/services/compilers/type-source-compile'
@@ -110,6 +111,7 @@ const COMPONENT_SFC_BUILTIN_EVENT_PAYLOAD_TYPES = new Set([
   ...TABLE_EVENT_DEFINITIONS,
   TIMELINE_CHART_EVENT,
   TIMELINE_GROUP_EVENT,
+  ...TIMELINE_NATIVE_EVENT_DEFINITIONS,
 ].map(event => event.payloadType))
 
 /**
@@ -3268,6 +3270,14 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
             resolveScopeContentActivation(payload.scopes.find(scope => scope.path === runtime.scopePath)),
           )
         }
+        if (runtime.isolateStartupErrors && runtime.effectiveActivation.mode !== 'startup') {
+          diagnostics.push({
+            severity: 'error',
+            code: 'composition-isolate-startup-errors-activation',
+            message: '.isolateStartupErrors() применяется только к startup-активации вложенной Composition.',
+            sourcePath: `runtimes.${runtime.name}`,
+          })
+        }
         const propNames = new Set(artifact.payload.props.map(prop => prop.key))
         for (const propName of Object.keys(runtime.props)) {
           if (!propNames.has(propName)) {
@@ -3374,7 +3384,7 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
         continue
       }
       if (effect.kind === 'execute-action') {
-        const action = Endge.domain.getAction(effect.action)
+        const action = Endge.actions.getDefinition(effect.action)
         if (!action) {
           diagnostics.push({ severity: 'error', code: 'composition-event-action-missing', message: `Action "${effect.action}" не найден.`, sourcePath: `hooks.${hook.runtime}.${hook.event}.executeAction` })
         }

@@ -63,7 +63,7 @@ interface ContextEventValues {
   facets: Readonly<Record<string, string>>
   user: string
   locale: string
-  theme: string
+  theme: string | null
   timezone: string
   dataMode: EndgeDataMode
 }
@@ -86,6 +86,8 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
 
   private _workspaceState: WorkspaceStateStore | null = null
   private _applicationState: WorkspaceStateStore | null = null
+  private _startingApplicationPreferences = false
+  private _applicationStateLoad?: Promise<void>
   private _applyingApplicationPreferences = false
   private _legacyAppearance?: EndgePersistedContextSnapshot
   private _workspaceStateDriver: EndgeWorkspaceStateDriver = 'local'
@@ -101,6 +103,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
   private _currentLocale = DEFAULT_LOCALE
   private _pendingLocale: string | null = null
   private _hasLocalePreference = false
+  private _hostDefaultLocale: string | null = null
   private _currentTheme = DEFAULT_THEME
   private _themePreference: string | null = null
   private _hostDefaultTheme: string | null = null
@@ -142,12 +145,16 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
       this._sessionProvider = null
       this._currentWorkspace = null
       this._executionContextLocked = true
+      this._startingApplicationPreferences = false
       return
     }
-    const defaultLocale = normalizeOptionalText(ctx.ui?.defaultLocale)
-    if (!this._hasLocalePreference && defaultLocale) {
-      this._currentLocale = defaultLocale
-      this._pendingLocale = defaultLocale
+    this._startingApplicationPreferences = true
+    if (this._eventContext) {
+      this._eventContext = { ...this._eventContext, theme: null }
+    }
+    this._hostDefaultLocale = normalizeOptionalText(ctx.ui?.defaultLocale)
+    if (!this._hasLocalePreference) {
+      this._currentLocale = this._hostDefaultLocale ?? DEFAULT_LOCALE
     }
     this._hostDefaultTheme = normalizeOptionalText(ctx.ui?.defaultTheme)
     this._reloadThemePreference()
@@ -166,6 +173,8 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     this._workspaceState = null
     this._applicationState?.dispose()
     this._applicationState = null
+    this._applicationStateLoad = undefined
+    this._startingApplicationPreferences ||= this._raphProjectionActive
     this._workspaceStateDriver = 'local'
     this._workspaceStateOptions = undefined
     if (this._beforeInspection) {
@@ -189,9 +198,17 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     if (this._bootMode === 'debugger') {
       return
     }
+    const configuration = Endge.configuration.current
     this._workspaceStateOptions = ctx.workspaceState
-    this._workspaceStateDriver = Endge.configuration.current.userStateDriver ?? 'local'
-    return this._syncWorkspaceState()
+    this._workspaceStateDriver = configuration.userStateDriver ?? 'local'
+    const load = this._syncWorkspaceState()
+    this._startingApplicationPreferences = false
+    if (!this.isApplicationPreferencesPending) {
+      this._reloadThemePreference(true)
+      this._applyThemePreference(configuration)
+      this._publishState()
+    }
+    return load
   }
 
   public get workspaceStateDriver(): EndgeWorkspaceStateDriver {
@@ -262,12 +279,29 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
             () => this._applyApplicationPreferences(),
           )
         : null
-      const loadApplication = this._applicationState?.load()
-      if (loadApplication) {
-        return Promise.all([loadWorkspace, loadApplication]).then(() => {})
+      const store = this._applicationState
+      this._applicationStateLoad = store?.load().finally(() => {
+        if (this._applicationState === store) {
+          this._applicationStateLoad = undefined
+          this._applyApplicationPreferences()
+        }
+      })
+      if (this._applicationStateLoad) {
+        return Promise.all([loadWorkspace, this._applicationStateLoad]).then(() => {})
       }
     }
     return loadWorkspace
+  }
+
+  /** Личная тема ещё восстанавливается либо backend account ожидает runtime-сессию. */
+  public get isApplicationPreferencesPending(): boolean {
+    return this._startingApplicationPreferences || this._applicationStateLoad !== undefined
+      || (this._workspaceStateDriver === 'backend' && this._workspaceState !== null && this.getCurrentUserStateId() === null)
+  }
+
+  /** Дожидается восстановления личных настроек после установления текущей сессии. */
+  public async waitForApplicationPreferences(): Promise<void> {
+    await this._applicationStateLoad
   }
 
   private _usesWorkspaceState(key: string): boolean {
@@ -345,7 +379,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
       facets: freezeFacetSelections(this._facetSelections),
       user: this._currentUser,
       locale: this._currentLocale || null,
-      theme: this._currentTheme || null,
+      theme: this._publishedTheme(),
       timezone: this._currentTimezone || null,
     }
   }
@@ -398,6 +432,10 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     if (this._reloadThemePreference()) {
       this._applyThemePreference(this._activeConfiguration())
     }
+    this._publishState()
+  }
+
+  private _publishState(): void {
     this._syncPersistentContextToRaph()
     this._publishContextChanges()
     super.notify()
@@ -438,7 +476,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     const rawTimezone = normalizeOptionalText(payload?.timezone) ?? readLegacyTimezonePreference()
     this._dataModeOverride = null
     this._currentLocale = rawLocale ?? DEFAULT_LOCALE
-    this._pendingLocale = rawLocale ?? DEFAULT_LOCALE
+    this._pendingLocale = rawLocale
     this._currentTheme = rawTheme ?? DEFAULT_THEME
     this._themePreference = rawTheme
     this._currentTimezone = rawTimezone ?? DEFAULT_TIMEZONE
@@ -484,6 +522,9 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     try {
       // Тема хранится отдельно под ID приложения и учётной записи.
       const snapshot = this.serialize()
+      if (!this._hasLocalePreference) {
+        snapshot.locale = null
+      }
       if (this._workspaceStateDriver === 'disabled') {
         if (!this._workspaceStateOptions?.localKeys?.includes(LOCALE_STATE_KEY)) {
           snapshot.locale = null
@@ -608,7 +649,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
 
   private _applyApplicationPreferences(): void {
     const userId = this.getCurrentUserStateId()
-    if (this._applyingApplicationPreferences || !userId || !this._applicationState) {
+    if (this._applyingApplicationPreferences || this._applicationStateLoad || !userId || !this._applicationState) {
       return
     }
     this._applyingApplicationPreferences = true
@@ -628,9 +669,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
       }
       this._reloadThemePreference(true)
       this._applyThemePreference(configuration)
-      this._syncPersistentContextToRaph()
-      this._publishContextChanges()
-      super.notify()
+      this._publishState()
     }
     finally {
       this._applyingApplicationPreferences = false
@@ -754,6 +793,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     runtimeId: string
     storageId?: string
     persistence?: EndgePersistenceInput
+    workspace?: boolean
   }): RuntimeStateController {
     const runtimeId = normalizeRequiredScopePart(input.runtimeId, 'runtimeId')
     const existing = this._runtimeControllers.get(runtimeId)
@@ -762,16 +802,72 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     }
 
     const persistence = normalizePersistence(input.persistence ?? { driver: 'local' })
+    const adapter = this._resolveAdapter(persistence)
     const controller = new RuntimeStateController({
       runtimeId,
       storageId: input.storageId,
       scope: () => persistence.driver === 'disabled'
         ? this._getDisabledPersistenceScope()
         : this.getPersistenceScope(),
-      adapter: this._resolveAdapter(persistence),
+      adapter: input.workspace && persistence.driver !== 'disabled'
+        ? this._runtimeWorkspaceAdapter(adapter, input.storageId ?? runtimeId)
+        : adapter,
     })
     this._runtimeControllers.set(runtimeId, controller)
     return controller
+  }
+
+  private _runtimeWorkspaceAdapter(local: EndgeStorageAdapter, id: string): EndgeStorageAdapter {
+    const key = `runtime-state:v2:${encodeURIComponent(id)}`
+    const store = () => this._bootMode === 'debugger' ? null : this._workspaceState
+    return {
+      id: local.id,
+      isAvailable: () => this._bootMode !== 'debugger' && (
+        this._workspaceStateDriver === 'local' ? local.isAvailable() : Boolean(store())
+      ),
+      read: <T>(legacyKey: string) => {
+        if (this._bootMode === 'debugger' || this._workspaceStateDriver === 'disabled') {
+          return undefined
+        }
+        if (this._workspaceStateDriver === 'local') {
+          return local.read<T>(legacyKey)
+        }
+        return store()?.getWithLegacy(key, () => local.read<EndgeJSONValue>(legacyKey), true) as T | undefined
+      },
+      write: (legacyKey, value) => {
+        if (this._bootMode === 'debugger' || this._workspaceStateDriver === 'disabled') {
+          return
+        }
+        if (this._workspaceStateDriver === 'local') {
+          local.write(legacyKey, value)
+          return
+        }
+        const target = store()
+        if (!target) {
+          return
+        }
+        try {
+          const serialized = serializeContextState(value)
+          if (serialized !== undefined) {
+            this._writePreference(target, key, serialized)
+          }
+        }
+        catch (error) {
+          this._warnStateFailure('write', key, error)
+        }
+      },
+      remove: (legacyKey) => {
+        if (this._bootMode === 'debugger' || this._workspaceStateDriver === 'disabled') {
+          return
+        }
+        if (this._workspaceStateDriver === 'local') {
+          local.remove(legacyKey)
+          return
+        }
+        // IndexedDB needs a tombstone to prevent the old local document from being restored.
+        store()?.set(key, this._workspaceStateDriver === 'indexeddb' ? null : undefined)
+      },
+    }
   }
 
   /**
@@ -1074,8 +1170,10 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
       return
     }
 
-    const pending = this._pendingLocale
-    const next = this._normalizeLocale(pending ?? this._currentLocale, activeConfiguration)
+    const requested = this._hasLocalePreference
+      ? this._pendingLocale ?? this._currentLocale
+      : this._hostDefaultLocale ?? activeConfiguration.defaultLocale
+    const next = this._normalizeLocale(requested, activeConfiguration)
     this._pendingLocale = null
     if (next === this._currentLocale) {
       return
@@ -1275,7 +1373,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
       facets: this.getFacetSelections(),
       user: this.getCurrentUser(),
       locale: this.currentLocale,
-      theme: this.currentTheme,
+      theme: this._publishedTheme(),
       timezone: this.currentTimezone,
       dataMode: this.dataMode,
     }
@@ -1314,7 +1412,9 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
         this._emitContextChange('context:facets-changed', previous.facets, next.facets)
         this._emitContextChange('context:user-changed', previous.user, next.user)
         this._emitContextChange('context:locale-changed', previous.locale, next.locale)
-        this._emitContextChange('context:theme-changed', previous.theme, next.theme)
+        if (previous.theme !== null && next.theme !== null) {
+          this._emitContextChange('context:theme-changed', previous.theme, next.theme)
+        }
         this._emitContextChange('context:timezone-changed', previous.timezone, next.timezone)
         this._emitContextChange('context:data-mode-changed', previous.dataMode, next.dataMode)
         next = this._readEventContext()
@@ -1323,6 +1423,10 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     finally {
       this._publishingContextChanges = false
     }
+  }
+
+  private _publishedTheme(): string | null {
+    return this.isApplicationPreferencesPending ? this._eventContext?.theme ?? null : this.currentTheme
   }
 
   private _emitContextChange<K extends keyof EndgeCoreEventMap & `context:${string}`>(
@@ -1342,6 +1446,9 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     const snapshot = this.serialize()
     Raph.batch(() => {
       for (const [key, value] of Object.entries(snapshot)) {
+        if (key === 'theme' && value === null) {
+          continue
+        }
         const path = `${ENDGE_CONTEXT_RAPH_PATH}.${key}`
         this._setRaphValueIfChanged(path, Raph.get(path), value)
       }

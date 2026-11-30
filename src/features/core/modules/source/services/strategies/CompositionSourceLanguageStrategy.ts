@@ -23,6 +23,7 @@ const COMPOSITION_COMPLETIONS: SourceLanguageCompletion[] = [
   .withProps({ batchSize: 100, prefetchRows: 20, maxLoadedRows: 1000, retention: { beforeRows: 200, afterRows: 400 } })
   .withDependencies({ state: { store: data('orders'), path: 'window', update: 'orders-window-commit' }, load: { query: 'orders-page', output: 'page', cache: { key: 'orders-pages-v1', storage: 'indexeddb', strategy: 'stale-while-revalidate', maxAgeMs: 60000, maxStaleMs: 600000, maxEntries: 500, maxBytes: 52428800 } } })`, detail: 'Bounded active window and optional memory/IndexedDB page cache' },
   { label: 'withDependencies', kind: 'function', insertText: `.withDependencies({ state: { store: data('orders'), path: 'window', update: 'orders-window-commit' }, load: { query: 'orders-page', output: 'page' } })`, detail: 'Typed controller dependencies' },
+  { label: 'target', kind: 'function', insertText: `target('timelineRuntime', 'chart')`, detail: 'Address a mounted tag by Component runtime alias and ref in executeAction' },
   { label: 'command', kind: 'function', insertText: `.command('controllerAlias', 'setViewport', event())`, detail: 'Route a Component event to a controller instance command' },
   { label: 'defineComposition', kind: 'snippet', insertText: COMPOSITION_DEFAULT_SOURCE.trimEnd(), detail: 'Создать Composition source' },
   { label: 'metadata', kind: 'property', insertText: `metadata: {\n  'namespace.feature': {},\n},`, detail: 'Статическая metadata Composition' },
@@ -56,6 +57,7 @@ const COMPOSITION_COMPLETIONS: SourceLanguageCompletion[] = [
   { label: 'onEvent', kind: 'function', insertText: `onEvent('componentRuntime', 'edited').applyUpdate(data('store'), update('update-identity'))`, detail: 'Route one Component Event explicitly' },
   { label: 'component', kind: 'function', insertText: `component('identity').withProps({})`, detail: 'Component runtime' },
   { label: 'composition', kind: 'function', insertText: `composition('identity')`, detail: 'Nested Composition runtime' },
+  { label: 'isolateStartupErrors', kind: 'function', insertText: '.isolateStartupErrors()', detail: 'Keep the owner mounted if this startup Composition fails' },
   { label: 'contextSwitch', kind: 'function', insertText: `contextSwitch({
   default: composition('default-composition'),
   cases: [
@@ -150,6 +152,7 @@ export class CompositionSourceLanguageStrategy implements SourceLanguageStrategy
       'fromScope',
       'injected',
       'isolated',
+      'isolateStartupErrors',
       'mutate',
       'persist',
       'policy',

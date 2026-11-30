@@ -21,7 +21,8 @@ export interface ModuleArtifact {
 }
 
 export interface ModuleManifest extends ModuleReference {
-  formatVersion: 1
+  formatVersion: 1 | 2
+  moduleCode?: boolean
   hostApi: 1
   contributes?: {
     renderers?: ModuleRendererDescriptor[]
@@ -32,6 +33,7 @@ export interface ModuleManifest extends ModuleReference {
 export interface ModuleTimelinePresetDescriptor {
   name: string
   label?: string
+  managed?: readonly string[]
 }
 
 export const WORKSPACE_MODULE_ATTACHMENT_PREFIX = 'workspace-ui:'
@@ -51,6 +53,7 @@ export type ModuleArtifactLoader = (reference: Readonly<ModuleReference>, signal
 export interface ModuleContribution<T = unknown> {
   value: T
   visualToken: string
+  reference: Readonly<ModuleReference>
 }
 
 export function createLocalModuleLoader(

@@ -61,6 +61,7 @@ it('packs and boots the selected tenant and all selected channels without foreig
           ...workspace.configuration,
           defaultRenderers: { Table: baseModule, Badge: { identity: 'unused-badge', version: '1.0.0', rendererId: 'badge' } },
           timelinePresets,
+          defaultTimelinePreset: timelinePresets[0].name,
         },
       },
       installedIntegrations: [],
@@ -117,6 +118,7 @@ it('packs and boots the selected tenant and all selected channels without foreig
   for (const variant of result.bundles) {
     expect(variant.context.configuration.defaultRenderers?.Table).toEqual(selectedModule)
     expect(variant.context.configuration.timelinePresets).toEqual(timelinePresets)
+    expect(variant.context.configuration.defaultTimelinePreset).toBe('rms-load')
     expect(collectDeliveryModules(variant)).toEqual([{ identity: selectedModule.identity, version: selectedModule.version }, timelineModule])
   }
   await expect(Endge.buildSavedDelivery({ tenant: { mode: 'all' }, channel: { mode: 'all' }, deployment: { mode: 'all' } })).rejects.toThrow('single tenant')
@@ -137,8 +139,13 @@ it('packs and boots the selected tenant and all selected channels without foreig
         })`,
         css: ':scope { color: rgb(255, 0, 0); }',
       }, {
-        manifest: { ...timelineModule, formatVersion: 1, hostApi: 1 },
-        js: 'export default () => ({})',
+        manifest: {
+          ...timelineModule,
+          formatVersion: 2,
+          hostApi: 1,
+          contributes: { timelinePresets: timelinePresets.map(({ name }) => ({ name })) },
+        },
+        timelinePresets: [{ name: 'rms-load', options: { timezone: 'Europe/Moscow' } }, { name: 'rms-shifts' }],
       }],
     },
   }
@@ -156,6 +163,7 @@ it('packs and boots the selected tenant and all selected channels without foreig
   expect(serialized).toContain('TENANT_A_PRIVATE')
   expect(serialized).toContain('SELECTED_MODULE_PAYLOAD')
   expect(decoded.delivery?.modules).toHaveLength(2)
+  expect(decoded.delivery?.modules?.[1].timelinePresets?.[0].options?.timezone).toBe('Europe/Moscow')
   const selected = selectDeliveryProgram(decoded.bundle!, decoded.delivery!, deliveryFacets)
   expect(Object.values(selected.artifacts).map(artifact => artifact.ref.identity)).toEqual(expect.arrayContaining(['app', 'customer-a-branch', 'selected-mobile']))
   expect(JSON.stringify(selected)).not.toContain('selected-web')

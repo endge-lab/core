@@ -3,12 +3,12 @@ import type {
   RComponentSFC_AST_ElementNode,
   RComponentSFC_AST_TemplateNode,
 } from '@/features/core/modules/domain/types/component/sfc/ast.types'
-
 import type {
   ComponentSFCInteractionTrigger,
   RComponentSFC_IR_ElementNode,
   RComponentSFC_IR_Value,
 } from '@/features/core/modules/domain/types/component/sfc/ir.types'
+
 import type { ComponentSFCPortManifest } from '@/features/core/modules/domain/types/component/sfc/ports.types'
 import type {
   ComponentSFCEditOutcomeProjection,
@@ -40,6 +40,8 @@ import { readPreviewLiteral } from '@/features/core/modules/compiler/services/co
 import { readComponentSFCTableMenuActionPortReference } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-table-menu'
 import { isComponentSFCBuiltInTag, readComponentSFCTimelineRecipeLayout } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-template'
 import { normalizeComponentSFCInteractionTriggers } from '@/features/core/modules/domain/component/component-sfc-edit-trigger'
+import { readTimelineAppearanceSelection } from '@/features/core/modules/domain/component/timeline-appearance'
+import { isTimelineRecipeTarget } from '@/features/core/modules/domain/component/timeline-task-recipe'
 
 const NON_VISUAL_CELL_TAGS = new Set([
   'Component',
@@ -132,7 +134,7 @@ function projectTimeline(
   return {
     tag: node.tag === 'TimelineGroup' ? 'TimelineGroup' : 'TimelineChart',
     attributes: projectAttributes(source, node, ir).map((attribute) => {
-      if (attribute.value.kind !== 'expression' || attribute.name === 'for' || attribute.name === 'title' || /\/[*/]/.test(attribute.value.source)) {
+      if (attribute.value.kind !== 'expression' || attribute.name === 'for' || attribute.name === 'title' || (!['marker-settings', 'sort-settings', 'group-appearance', 'interaction-appearance', 'grouping', 'tooltip-settings'].includes(attribute.name) && /\/[*/]/.test(attribute.value.source))) {
         return attribute
       }
       try {
@@ -181,11 +183,24 @@ function projectTimeline(
       catch {
         // Keep invalid Source available for repair in the JSON editor.
       }
+      const target = attribute('target')
       return [{
         id: attribute('id'),
+        target: isTimelineRecipeTarget(target) ? target : undefined,
         name: attribute('name'),
         kind: attribute('kind'),
         when: attribute('when', true),
+        selectionHighlight: (() => {
+          try {
+            const authored = attribute('selection-highlight', true)
+            const value = authored && readPreviewLiteral(parseExpression(authored))
+            return value && value.ok ? readTimelineAppearanceSelection(value.value) : undefined
+          }
+          catch {
+            return undefined
+          }
+        })(),
+        paused: child.attributes.some(item => item.name === 'paused'),
         json,
         sourceRange: child.range,
       }]

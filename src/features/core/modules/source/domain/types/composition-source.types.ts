@@ -178,6 +178,8 @@ export interface CompositionRuntimeDescriptor {
   activationOverride: CompositionActivationDescriptor | null
   // Compiler-linked activation, которую runtime применяет без интерпретации source.
   effectiveActivation: CompositionActivationDescriptor
+  // Ошибка автоматического монтирования этого вложенного экземпляра не отклоняет mount владельца.
+  isolateStartupErrors?: true
   // `.enabledWhen(context({...}))`: условие сборки (вместе с условиями scope-предков). Runtime в программе — условие выполнено.
   enabledWhen?: Readonly<Record<string, string>>
   // `.activateWhen(expr)`: runtime-условие; true → activate, false → deactivate. effectiveActivation при этом manual.
@@ -239,6 +241,7 @@ export interface ComponentEventExecuteActionEffect {
   kind: 'execute-action'
   action: string
   input?: ComponentSFCEventInputValue
+  target?: { runtime: string, ref: string }
 }
 
 export type CompositionComponentEventEffect
@@ -445,6 +448,7 @@ export interface CompositionRuntimeActivationHandle {
   readonly path: string
   readonly state: 'inactive' | 'active' | 'paused' | 'disposed'
   readonly runtime: RuntimeHost<any, any> | null
+  readonly lastError?: string | null
   activate: () => Promise<RuntimeHost<any, any>>
   pause: () => Promise<void>
   resume: () => Promise<void>

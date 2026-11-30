@@ -36,7 +36,7 @@ export interface ComponentSFCExpressionCompileResult {
   diagnostics: RComponentDiagnostic[]
 }
 
-export type ComponentSFCExpressionCompletionScope = 'table-row-menu' | 'table-column-menu' | 'timeline-recipe' | 'timeline-column' | 'timeline-title'
+export type ComponentSFCExpressionCompletionScope = 'table-row-menu' | 'table-column-menu' | 'timeline-recipe' | 'timeline-column' | 'timeline-title' | 'timeline-marker' | 'timeline-tooltip'
 
 export interface ComponentSFCExpressionCompletionRequest {
   source: string
@@ -113,6 +113,56 @@ const TIMELINE_RECIPE_MEMBER_DETAILS: Readonly<Record<string, string>> = {
   '$group.title': 'Название группы',
 }
 
+const TIMELINE_TIME_MEMBER_DETAILS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  '$timeline.time': {
+    now: 'Текущее время в миллисекундах Unix',
+    timezone: 'Часовой пояс диаграммы',
+    today: 'Сегодня в часовом поясе диаграммы',
+    yesterday: 'Вчера в часовом поясе диаграммы',
+    tomorrow: 'Завтра в часовом поясе диаграммы',
+  },
+  '$timeline.time.today': { start: 'Начало текущего дня в миллисекундах Unix' },
+  '$timeline.time.yesterday': { start: 'Начало предыдущего дня в миллисекундах Unix' },
+  '$timeline.time.tomorrow': { start: 'Начало следующего дня в миллисекундах Unix' },
+}
+
+const TIMELINE_MARKER_MEMBER_DETAILS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  '$timeline': {
+    selection: 'Текущее выделение задач на этой диаграмме',
+    drag: 'Текущее перетаскивание задачи или null',
+  },
+  '$timeline.selection': {
+    task: 'Данные задачи, если выделена ровно одна задача, иначе null',
+    taskIds: 'Идентификаторы всех выделенных задач',
+  },
+  '$timeline.drag': {
+    task: 'Исходные данные перемещаемой задачи',
+    targetGroupId: 'Идентификатор предполагаемой группы или null',
+    startTime: 'Предполагаемое начало задачи в миллисекундах Unix',
+    endTime: 'Предполагаемый конец задачи в миллисекундах Unix',
+    startLabel: 'Предполагаемое начало в часовом поясе диаграммы',
+    endLabel: 'Предполагаемый конец в часовом поясе диаграммы',
+    mode: 'Вид жеста: full, start-time или end-time',
+  },
+}
+
+const TIMELINE_POINTER_MEMBER_DETAILS = {
+  area: 'Область под курсором',
+  x: 'Горизонтальная координата в пикселях',
+  y: 'Вертикальная координата в пикселях',
+  time: 'Время под курсором в миллисекундах Unix',
+  taskId: 'ID задачи под курсором',
+  recipeId: 'ID показанного рецепта',
+  variantId: 'ID показанного варианта макета',
+  blockId: 'Пользовательский ID блока под курсором',
+  groupId: 'ID группы под курсором',
+  columnId: 'ID колонки под курсором',
+  pointId: 'ID точки под курсором',
+  linkId: 'ID связи под курсором',
+  taskZone: 'Край начала, середина или край конца балки',
+  dragAction: 'Доступное действие перетаскивания',
+}
+
 const RUNTIME_CONTEXT_DETAILS: Readonly<Record<string, string>> = {
   workspace: 'Идентификатор рабочего пространства',
   facets: 'Выбранные фасеты',
@@ -169,7 +219,7 @@ export function resolveComponentSFCExpressionCompletions(
   }
 
   const before = source.slice(0, cursor)
-  const token = before.match(/[$A-Z_][\w$]*(?:\.[\w$]*)*$/i)?.[0] ?? ''
+  const token = before.match(/[$A-Z_][\w$]*(?:\??\.[\w$]*)*$/i)?.[0] ?? ''
   const timeline = request.scope.startsWith('timeline-')
   if (!token && (!timeline || /[\w$"'`\])}]\s*$/.test(before))) {
     return []
@@ -184,12 +234,12 @@ export function resolveComponentSFCExpressionCompletions(
     return filterExpressionCompletionCandidates(roots, token, cursor - token.length, replacementEnd)
   }
 
-  const parentPath = token.slice(0, memberSeparator)
+  const parentPath = token.slice(0, memberSeparator).replace(/\?(?=\.|$)/g, '')
   const root = parentPath.split('.')[0] ?? ''
   const prefix = token.slice(memberSeparator + 1)
   // Accept the familiar short names while inserting the actual SFC locals.
   const alias = timeline && !Object.hasOwn(request.bindings ?? {}, root)
-    && (root === 'task' || root === 'group')
+    && (root === 'task' || root === 'group' || root === 'timeline')
     ? `$${parentPath}`
     : undefined
   const path = alias ?? parentPath
@@ -216,11 +266,12 @@ function expressionRoots(request: ComponentSFCExpressionCompletionRequest): read
     return TABLE_COLUMN_MENU_EXPRESSION_ROOTS
   }
   const scopedRoots = TIMELINE_RECIPE_EXPRESSION_ROOTS.filter(candidate =>
-    (candidate.label !== '$task' || request.scope === 'timeline-recipe')
-    && (candidate.label !== '$group' || request.scope !== 'timeline-title'))
-  const reserved = new Set(TIMELINE_RECIPE_EXPRESSION_ROOTS.map(candidate => candidate.label))
+    (candidate.label !== '$task' || request.scope === 'timeline-recipe' || request.scope === 'timeline-tooltip')
+    && (candidate.label !== '$group' || request.scope === 'timeline-recipe' || request.scope === 'timeline-column' || request.scope === 'timeline-tooltip'))
+  const reserved = new Set([...TIMELINE_RECIPE_EXPRESSION_ROOTS.map(candidate => candidate.label), '$timeline'])
   const bindings = Object.keys(request.bindings ?? {}).filter(key => isExpressionIdentifier(key) && !reserved.has(key))
   return [
+    { label: '$timeline', kind: 'variable' as const, detail: 'Время и состояние этой диаграммы' },
     ...scopedRoots,
     ...bindings.map((label): ExpressionCompletionCandidate => ({ label, kind: 'variable', detail: 'Переменная компонента' })),
   ]
@@ -242,16 +293,57 @@ function resolveMemberCompletionCandidates(
     if (!request.scope.startsWith('timeline-')) {
       return []
     }
+    const timeMembers = TIMELINE_TIME_MEMBER_DETAILS[parentPath]
+    if (timeMembers) {
+      return Object.entries(timeMembers).map(([label, detail]) => ({ label, detail, kind: 'property' }))
+    }
+    if (parentPath === '$timeline') {
+      const marker = request.scope === 'timeline-marker'
+      const tooltip = request.scope === 'timeline-tooltip'
+      return Object.entries({
+        time: 'Время и календарные границы диаграммы',
+        ...(marker ? TIMELINE_MARKER_MEMBER_DETAILS[parentPath] : {}),
+        ...(tooltip
+          ? {
+              selection: TIMELINE_MARKER_MEMBER_DETAILS[parentPath]?.selection ?? '',
+              pointer: 'Положение курсора на этой диаграмме',
+            }
+          : {}),
+      }).map(([label, detail]) => ({ label, detail, kind: 'property' }))
+    }
     const value = readExpressionMember(request.bindings, parentPath.split('.'))
     if (Array.isArray(value) || typeof value === 'string') {
       return [{ label: 'length', kind: 'property', detail: Array.isArray(value) ? 'Количество элементов' : 'Длина строки' }]
     }
-    const detail = parentPath.startsWith('$task')
+    const tooltip = request.scope === 'timeline-tooltip' || Object.hasOwn(request.bindings ?? {}, '$timeline')
+    const markerMembers = request.scope === 'timeline-marker' || tooltip ? TIMELINE_MARKER_MEMBER_DETAILS[parentPath] : undefined
+    if (tooltip && parentPath === '$timeline.pointer') {
+      return Object.entries(TIMELINE_POINTER_MEMBER_DETAILS).map(([label, detail]) => ({ label, detail, kind: 'property' }))
+    }
+    if (tooltip && parentPath === '$timeline.selection.taskIds') {
+      return [
+        { label: 'length', kind: 'property', detail: 'Количество выделенных задач' },
+        { label: 'includes', kind: 'property', detail: 'Проверяет, есть ли ID среди выделенных задач' },
+      ]
+    }
+    if (markerMembers) {
+      return Object.entries(markerMembers).map(([label, detail]) => ({ label, detail, kind: 'property' }))
+    }
+    const markerTask = parentPath === '$timeline.selection.task' || parentPath === '$timeline.drag.task'
+    const detail = parentPath.startsWith('$task') || markerTask
       ? 'Поле текущей задачи'
       : parentPath.startsWith('$group') ? 'Поле группы задачи' : 'Поле входных данных'
-    return objectMemberCompletionCandidates(value, detail).map(candidate => ({
+    const members = objectMemberCompletionCandidates(value, detail)
+    if (request.scope === 'timeline-marker' && markerTask) {
+      for (const label of ['id', 'kind', 'title', 'groupId', 'startTime', 'endTime']) {
+        if (!members.some(member => member.label === label)) {
+          members.push({ label, kind: 'property', detail })
+        }
+      }
+    }
+    return members.map(candidate => ({
       ...candidate,
-      detail: TIMELINE_RECIPE_MEMBER_DETAILS[`${parentPath}.${candidate.label}`] ?? candidate.detail,
+      detail: TIMELINE_RECIPE_MEMBER_DETAILS[`${markerTask ? '$task' : parentPath}.${candidate.label}`] ?? candidate.detail,
     }))
   }
   const value = readExpressionMember(request.context, parentPath.split('.').slice(1))

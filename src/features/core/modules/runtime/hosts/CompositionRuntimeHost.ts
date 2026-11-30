@@ -95,6 +95,7 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
   private _publicOutputs: Record<string, CompositionPublicOutputHandle> = {}
   private _scopes = new Map<string, RuntimeScope>()
   private _runtimeHandles = new Map<string, CompositionRuntimeActivationHandle>()
+  private _startupErrors = new Map<string, string>()
   // Незавершённые переходы activateWhen: initial mount ожидает их, чтобы граф был согласован с данными.
   private _conditionTransitions = new Set<Promise<void>>()
   private _outputBridges = new Map<string, string>()
@@ -219,11 +220,16 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
           throw new Error(`[CompositionRuntimeHost] onMount target "${mount.targetRuntime}" is inactive.`)
         }
       }
-      await this._runQueries(payload.graph.mounts.map(mount => mount.targetRuntime))
+      await this._runQueries(payload.graph.mounts.map(mount => mount.targetRuntime), true)
       this._assertMountCurrent()
     }
     catch (error) {
-      await this.destroy()
+      try {
+        await this.destroy()
+      }
+      catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], '[CompositionRuntimeHost] Mount and cleanup failed.')
+      }
       throw error
     }
   }
@@ -511,17 +517,19 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
       })
     }
 
-    const runtimeDescriptors = this._dependencyOrder(
+    const startupRuntimes = this._dependencyOrder(
       payload.runtimes.filter(item => item.scopePath === descriptor.path && item.effectiveActivation.mode === 'startup'),
     )
-    for (const runtime of runtimeDescriptors) {
-      assertCurrent()
-      if (!this._children.has(runtime.path)) {
-        await this._createChild(runtime)
-      }
-    }
+    const existingChildren = new Set(this._children.keys())
+    await this._mountStartupRuntimes(startupRuntimes, assertCurrent)
     assertCurrent()
-    for (const runtime of runtimeDescriptors) {
+    for (const { runtime } of startupRuntimes) {
+      const child = this._children.get(runtime.path)
+      if (child && !existingChildren.has(runtime.path)) {
+        // Сохраняем прежний topological order в getChildren() после параллельного mount.
+        this._children.delete(runtime.path)
+        this._children.set(runtime.path, child)
+      }
       this._bindChild(runtime)
     }
 
@@ -535,6 +543,92 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
     assertCurrent()
     this._bindActivationConditions(descriptor, payload)
     this._bindHooks(payload)
+  }
+
+  private async _mountStartupRuntimes(
+    entries: ReturnType<CompositionRuntimeHost['_dependencyOrder']>,
+    assertCurrent: () => void,
+  ): Promise<void> {
+    const pending = new Map<string, Promise<void>>()
+    const parallel = new Map<string, boolean>()
+    const ancestorStores = new Set(this._storeProviderRuntimeIds.keys())
+    for (let host = this.parent; host; host = host.parent) {
+      if (host instanceof CompositionRuntimeHost) {
+        for (const key of host._storeProviderRuntimeIds.keys()) {
+          ancestorStores.add(key)
+        }
+      }
+    }
+    const mount = async (runtime: CompositionProgramPayload['runtimes'][number]) => {
+      assertCurrent()
+      if (this._children.has(runtime.path)) {
+        return
+      }
+      this._startupErrors.delete(runtime.path)
+      try {
+        await this._createChild(runtime)
+      }
+      catch (error) {
+        assertCurrent()
+        if (!runtime.isolateStartupErrors || (error instanceof Error && error.name === 'AbortError')) {
+          throw error
+        }
+        const child = this._children.get(runtime.path)
+        if (child) {
+          try {
+            await Endge.runtime.destroyRuntimeTreeAsync(child.id)
+          }
+          catch (cleanupError) {
+            throw new AggregateError([error, cleanupError], `[CompositionRuntimeHost] Cleanup failed for "${runtime.path}".`)
+          }
+        }
+        assertCurrent()
+        this._forgetRuntime(runtime.path)
+        const message = error instanceof Error ? error.message : String(error)
+        this._startupErrors.set(runtime.path, message)
+        Endge.diagnostics.error(`[Composition] Startup "${runtime.path}" failed: ${message}`, {
+          scope: { name: 'endge.runtime.composition' },
+          phase: 'runtime',
+          eventName: 'endge.composition.startup.error',
+          attributes: { 'endge.runtime.id': this.id },
+        })
+      }
+    }
+    for (const { runtime, dependencies } of entries) {
+      if (runtime.kind !== 'composition' || Object.keys(runtime.dataBindings ?? {}).length
+        || !this._canMountInParallel(runtime.identity, ancestorStores, parallel)) {
+        await Promise.all(pending.values())
+        pending.clear()
+        await mount(runtime)
+        continue
+      }
+      const prerequisites = dependencies.flatMap(name => pending.get(name) ?? [])
+      pending.set(runtime.path, prerequisites.length
+        ? Promise.all(prerequisites).then(() => mount(runtime))
+        : mount(runtime))
+    }
+    await Promise.all(pending.values())
+  }
+
+  /**
+   * Сохраняет порядок startup для поддеревьев с общим Store или произвольными side effects.
+   */
+  private _canMountInParallel(identity: string, ancestorStores: ReadonlySet<string>, checked: Map<string, boolean>): boolean {
+    const known = checked.get(identity)
+    if (known !== undefined) {
+      return known
+    }
+    checked.set(identity, false)
+    const artifact = this.getArtifactReader()?.getArtifact<CompositionProgramPayload>('composition', identity)
+    const payload = artifact?.payload
+    const independent = Boolean(payload
+      && !payload.data.some(data => data.kind === 'store' && data.resolution !== 'isolated'
+        && ancestorStores.has(storeProviderKey(data.identity, data.slot)))
+      && !payload.resources.some(resource => resource.kind === 'module')
+      && payload.runtimes.every(runtime => runtime.kind !== 'controller' && runtime.kind !== 'stream'
+        && (runtime.kind !== 'composition' || this._canMountInParallel(runtime.identity, ancestorStores, checked))))
+    checked.set(identity, independent)
+    return independent
   }
 
   /**
@@ -646,6 +740,7 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
     let generation = 0
     let activation: Promise<RuntimeHost<any, any>> | null = null
     let transition: Promise<unknown> = Promise.resolve()
+    const startupErrors = this._startupErrors
     const getRuntime = (): RuntimeHost<any, any> | null => this._children.get(descriptor.path) ?? null
     const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
       const next = transition.then(task, task)
@@ -684,6 +779,7 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
         return runtime.status === 'paused' ? 'paused' : 'active'
       },
       get runtime() { return getRuntime() },
+      get lastError() { return startupErrors.get(descriptor.path) ?? null },
       activate: () => {
         if (disposed) {
           return Promise.reject(new Error(`[CompositionRuntimeHost] Runtime handle "${descriptor.path}" is disposed.`))
@@ -694,6 +790,7 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
         const version = generation
         const next = enqueue(async () => {
           assertCurrent(version)
+          this._startupErrors.delete(descriptor.path)
           const scope = this._requireScope(descriptor.scopePath)
           if (scope.state !== 'active') {
             await scope.activate()
@@ -955,6 +1052,7 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
     }
     this._scopes.clear()
     this._runtimeHandles.clear()
+    this._startupErrors.clear()
     this._outputBridges.clear()
     this._updateSourcePaths.clear()
     this._dataPaths.clear()
@@ -1408,7 +1506,7 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
       artifactReader: this.getArtifactReader() ?? undefined,
       persistence: descriptor.persistKey ? 'local' : 'disabled',
       persistenceKey: descriptor.persistKey,
-      meta,
+      meta: { ...meta, persistInWorkspace: Boolean(descriptor.persistKey) },
     })
     if (!child) {
       throw new Error(`[CompositionRuntimeHost] runtime "${descriptor.name}" cannot be created.`)
@@ -1805,9 +1903,17 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
         })
         return
       }
+      let target = occurrence.source?.target
+      if (effect.target) {
+        const component = this._children.get(effect.target.runtime) as ComponentSFCRuntimeHost | undefined
+        target = component?.getNodeActionTarget?.(effect.target.ref)
+        if (!target) {
+          throw new Error(`Component action target "${effect.target.runtime}.${effect.target.ref}" is not mounted.`)
+        }
+      }
       await Endge.actions.execute(effect.action, {
         input: effect.input ? evaluateComponentEventInput(effect.input, occurrence.payload, evaluatedAt) : occurrence.payload,
-        target: occurrence.source?.target,
+        target,
         context: {
           surface: 'composition-event',
           parentRuntimeId: this.id,
@@ -1834,21 +1940,40 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
     }
   }
 
-  private async _runQuery(name: string): Promise<void> {
+  private async _runQuery(name: string, startup: boolean): Promise<void> {
     const query = this._children.get(name) as unknown as QueryRuntimeHost | undefined
     if (!query || typeof query.run !== 'function') {
       throw new Error(`[CompositionRuntimeHost] Query runtime "${name}" is missing.`)
     }
+    // При вложенном startup фаза пропускает доставку в Composition, пока активируется предок.
+    const publications = startup && this._hasActivatingAncestor()
+      ? (this.getArtifactPayload()?.graph.publications ?? []).filter(publication => publication.sourceRuntime === name)
+      : []
+    const read = (publication: CompositionRuntimePublicationConnection) =>
+      Raph.get(this._requireOutputBridge(publication.sourceRuntime, publication.sourceOutput))
+    const previous = publications.map(read)
     this._orchestratedQueries.add(name)
     this._orchestratedSuccesses.delete(name)
     try {
       await query.run()
+      if (startup) {
+        this._assertMountCurrent()
+      }
+      if (publications.length) {
+        Raph.flush()
+        if (this._hasActivatingAncestor()) {
+          const changed = publications.filter((publication, index) => !Object.is(read(publication), previous[index]))
+          if (changed.length) {
+            this._publishUpdates(changed)
+          }
+        }
+      }
       const now = new Date().toISOString()
       this.setContext({ updatedAt: now, lastHookAt: now })
       if (this._orchestratedSuccesses.delete(name)) {
         const payload = this.getArtifactPayload()
         if (payload) {
-          await this._runSuccessTargets(name, payload)
+          await this._runSuccessTargets(name, payload, startup)
         }
       }
     }
@@ -1858,20 +1983,31 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
     }
   }
 
+  private _hasActivatingAncestor(): boolean {
+    let activating = false
+    for (let scope = Endge.runtime.getRuntimeScopeByHost(this.id); scope; scope = scope.parent) {
+      if (scope.state !== 'active' && scope.state !== 'activating') {
+        return false
+      }
+      activating ||= scope.state === 'activating'
+    }
+    return activating
+  }
+
   /**
    * Запускает все одновременно готовые Query hooks одним parallel batch.
    */
-  private async _runQueries(names: string[]): Promise<void> {
-    await Promise.all(names.map(name => this._runQuery(name)))
+  private async _runQueries(names: string[], startup = false): Promise<void> {
+    await Promise.all(names.map(name => this._runQuery(name, startup)))
   }
 
-  private async _runSuccessTargets(sourceRuntime: string, payload: CompositionProgramPayload): Promise<void> {
+  private async _runSuccessTargets(sourceRuntime: string, payload: CompositionProgramPayload, startup = false): Promise<void> {
     const targets = [...new Set(
       (payload.graph.successes ?? [])
         .filter(connection => connection.sourceRuntime === sourceRuntime && this._children.has(connection.targetRuntime))
         .map(connection => connection.targetRuntime),
     )]
-    await this._runQueries(targets)
+    await this._runQueries(targets, startup)
   }
 
   private _successHookId(sourceRuntime: string): string {
@@ -2322,13 +2458,11 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
   /**
    * Возвращает topological runtime order по fromOutput dependencies.
    */
-  private _dependencyOrder(
-    runtimes: CompositionProgramPayload['runtimes'],
-  ): CompositionProgramPayload['runtimes'] {
+  private _dependencyOrder(runtimes: CompositionProgramPayload['runtimes']) {
     const byName = new Map(runtimes.map(runtime => [runtime.name, runtime]))
     const visited = new Set<string>()
     const visiting = new Set<string>()
-    const ordered: CompositionProgramPayload['runtimes'] = []
+    const ordered: Array<{ runtime: CompositionProgramPayload['runtimes'][number], dependencies: string[] }> = []
 
     const visit = (name: string) => {
       if (visited.has(name)) {
@@ -2345,24 +2479,32 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
         throw new Error(`[CompositionRuntimeHost] runtime dependency "${name}" is missing.`)
       }
       visiting.add(name)
+      const dependencies = new Set<string>()
       if (runtime.kind === 'filter-view') {
-        visit(runtime.identity)
+        dependencies.add(runtime.identity)
       }
-      for (const binding of Object.values(this._compiledInputs(runtime.name))) {
+      const collectDependencies = (binding: CompositionBindingValue) => {
         if (binding.kind === 'output' || binding.kind === 'outputs' || binding.kind === 'filter-fields') {
-          visit(binding.runtime)
+          dependencies.add(binding.runtime)
+        }
+        else if (binding.kind === 'data-view') {
+          Object.values(binding.props).forEach(collectDependencies)
         }
         else if (binding.kind === 'expression') {
           for (const read of this._collectExpressionReads(binding.expression)) {
             if (read.source === 'composition-output' || read.source === 'composition-outputs' || read.source === 'composition-filter-fields') {
-              visit(read.parameters?.[0] ?? '')
+              dependencies.add(read.parameters?.[0] ?? '')
             }
           }
         }
       }
+      Object.values(this._compiledInputs(runtime.name)).forEach(collectDependencies)
+      for (const dependency of dependencies) {
+        visit(dependency)
+      }
       visiting.delete(name)
       visited.add(name)
-      ordered.push(runtime)
+      ordered.push({ runtime, dependencies: [...dependencies] })
     }
 
     for (const runtime of runtimes) {

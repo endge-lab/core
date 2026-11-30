@@ -1041,6 +1041,15 @@ function readRuntime(
       descriptor.effectiveActivation = descriptor.activationOverride ?? ownerActivation
       continue
     }
+    if (modifier.name === 'isolateStartupErrors') {
+      if (kind !== 'composition' || modifier.call.arguments.length || descriptor.isolateStartupErrors) {
+        diagnostics.push(diagnostic('error', 'composition-isolate-startup-errors', '.isolateStartupErrors() допускается один раз без аргументов на вложенной Composition.', `runtimes.${name}`, modifier.call))
+      }
+      else {
+        descriptor.isolateStartupErrors = true
+      }
+      continue
+    }
     if (modifier.name === 'enabledWhen') {
       const condition = readEnabledWhen(modifier.call, descriptor.enabledWhen, diagnostics, `runtimes.${name}.enabledWhen`)
       if (condition) {
@@ -1453,7 +1462,13 @@ function hookRuntimeNames(hook: CompositionHook): string[] {
   if (hook.kind === 'success') {
     return [hook.runtime, hook.target]
   }
-  return hook.effect.kind === 'controller-command' ? [hook.runtime, hook.effect.runtime] : [hook.runtime]
+  if (hook.effect.kind === 'controller-command') {
+    return [hook.runtime, hook.effect.runtime]
+  }
+  if (hook.effect.kind === 'execute-action' && hook.effect.target) {
+    return [hook.runtime, hook.effect.target.runtime]
+  }
+  return [hook.runtime]
 }
 
 // Runtime-имена, которые читает binding (fromOutput, filter fields, metadataOf, выражения над ними).
@@ -2191,11 +2206,26 @@ function readComponentEventHook(
     const action = readIdentityCall(terminal.call.arguments[0], 'action')
     const inputNode = terminal.call.arguments[1]
     const input = inputNode && t.isExpression(inputNode) ? readCompositionEventInput(inputNode, diagnostics, sourcePath) : undefined
-    if (!action || terminal.call.arguments.length > 2 || (inputNode && !input)) {
-      diagnostics.push(diagnostic('error', 'composition-event-execute-action', 'executeAction требует action(identity) и optional Event input mapping.', sourcePath, terminal.call))
+    if (!action || terminal.call.arguments.length > 3 || (inputNode && !input)) {
+      diagnostics.push(diagnostic('error', 'composition-event-execute-action', 'executeAction требует action(identity), optional Event input mapping и optional target(runtime, ref).', sourcePath, terminal.call))
       return null
     }
-    return { kind: 'event', runtime, event, effect: { kind: 'execute-action', action, ...(input ? { input } : {}) } }
+    const targetNode = terminal.call.arguments[2]
+    let target: { runtime: string, ref: string } | undefined
+    if (targetNode) {
+      const call = t.isCallExpression(targetNode) && t.isIdentifier(targetNode.callee, { name: 'target' })
+        && targetNode.arguments.length === 2
+        ? targetNode
+        : null
+      const alias = call ? readStringArgument(call, 0) : null
+      const ref = call ? readStringArgument(call, 1) : null
+      if (!alias || !ref || !runtimes.some(item => item.name === alias && item.kind === 'component')) {
+        diagnostics.push(diagnostic('error', 'composition-event-action-target', 'target(runtime, ref) требует alias Component runtime и статический ref.', sourcePath, targetNode))
+        return null
+      }
+      target = { runtime: alias, ref }
+    }
+    return { kind: 'event', runtime, event, effect: { kind: 'execute-action', action, ...(input ? { input } : {}), ...(target ? { target } : {}) } }
   }
   if (terminal.name === 'mutate') {
     const dataAlias = readDataTarget(terminal.call.arguments[0])

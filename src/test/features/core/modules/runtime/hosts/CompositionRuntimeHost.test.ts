@@ -853,8 +853,14 @@ defineComposition({
       outputs: [],
     }
     const innerPayload = makeCompositionPayload({
-      data: [],
-      runtimes: [{ name: 'query', kind: 'query', identity: 'groundhandling-query', props: {}, storeTo: [] }],
+      data: [{ name: 'db', kind: 'store', identity: 'groundhandling-db', resolution: 'isolated' }],
+      runtimes: [{
+        name: 'query',
+        kind: 'query',
+        identity: 'groundhandling-query',
+        props: {},
+        storeTo: [{ data: 'db', fields: { 'raw.rows': 'raw' } }],
+      }],
       hooks: [{ kind: 'mount', target: 'query' }],
       outputs: [{ key: 'rows', runtime: 'query', output: 'raw' }],
     })
@@ -899,6 +905,7 @@ defineComposition({
     expect(consumer.getProps().rows).toEqual(initialRows)
     expect(session.host.getOutput('rows')).toEqual(initialRows)
     expect(session.host.getDataSnapshot()).toEqual({ db: { raw: { rows: initialRows } } })
+    expect(nested.getDataSnapshot()).toEqual({ db: { raw: { rows: initialRows } } })
 
     const updatedRows = [{ id: 2, flight: 'SU200' }]
     const nestedQuery = nested.getChild('query') as QueryRuntimeHost
@@ -906,7 +913,86 @@ defineComposition({
     expect(consumer.getProps().rows).toEqual(updatedRows)
     expect(session.host.getOutput('rows')).toEqual(updatedRows)
     expect(session.host.getDataSnapshot()).toEqual({ db: { raw: { rows: updatedRows } } })
+    expect(nested.getDataSnapshot()).toEqual({ db: { raw: { rows: updatedRows } } })
 
+    await session.unmount()
+    expect(Endge.runtime.getRuntimeHosts()).toEqual([])
+  })
+
+  it('монтирует независимые startup Composition параллельно и ждёт output перед запуском зависимой', async () => {
+    installStartupSections(`
+defineComposition({
+  runtimes: {
+    first: composition('startup-section').withProps({ name: 'first' }),
+    dependent: composition('startup-section').withProps({ name: fromOutput('first', 'value') }),
+    last: composition('startup-section').withProps({ name: 'last' }),
+  },
+})
+`)
+    const calls: unknown[] = []
+    let release!: () => void
+    const firstResponse = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(Endge.runtime.query, 'executeArtifact').mockImplementation(async ({ props }) => {
+      calls.push(props.name)
+      if (calls.length === 1) {
+        await firstResponse
+      }
+      return props.name === 'first' ? 'from-first' : props.name
+    })
+    const mount = Endge.runtime.composition.mount('startup-root')
+    try {
+      await vi.waitFor(() => expect(calls).toEqual(['first', 'last']))
+    }
+    finally {
+      release()
+    }
+    const session = await mount
+    expect(calls).toEqual(['first', 'last', 'from-first'])
+    expect(session.host.getChildren().map(child => child.name)).toEqual(['first', 'dependent', 'last'])
+    await session.unmount()
+  })
+
+  it.each([true, false])('изолирует сбой startup только при явной настройке (%s)', async (isolate) => {
+    installStartupSections(`
+defineComposition({
+  runtimes: {
+    good: composition('startup-section').withProps({ name: 'good' }),
+    broken: composition('startup-section').withProps({ name: 'broken' })${isolate ? '.isolateStartupErrors()' : ''},
+  },
+})
+`)
+    let siblingSignal: AbortSignal | undefined
+    const request = vi.spyOn(Endge.runtime.query, 'executeArtifact').mockImplementation(async ({ props, signal }) => {
+      if (props.name === 'broken') {
+        throw new Error('HTTP 500')
+      }
+      if (!isolate) {
+        siblingSignal = signal
+        return new Promise((_, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      }
+      return props.name
+    })
+    const mount = Endge.runtime.composition.mount('startup-root')
+    if (!isolate) {
+      await expect(mount).rejects.toThrow('HTTP 500')
+      expect(siblingSignal?.aborted).toBe(true)
+      expect(Endge.runtime.getRuntimeHosts()).toEqual([])
+      return
+    }
+    const session = await mount
+    expect(session.host.getChild('good')).not.toBeNull()
+    expect(session.host.getChild('broken')).toBeNull()
+    const handle = session.host.getRuntimeHandle('broken')!
+    expect(handle.lastError).toBe('HTTP 500')
+    expect(handle.state).toBe('inactive')
+    request.mockResolvedValue('recovered')
+    await handle.activate()
+    expect(handle.lastError).toBeNull()
+    expect(handle.getOutput('value')).toBe('recovered')
     await session.unmount()
     expect(Endge.runtime.getRuntimeHosts()).toEqual([])
   })
@@ -1075,6 +1161,37 @@ defineFilter({
   Endge.program.addArtifact(artifact('filter', 1, 'schedule-filter', filterPayload))
   Endge.program.addArtifact(artifact('query', 2, 'schedule-query', queryPayload))
   Endge.program.addArtifact(artifact('composition', 3, 'schedule-page', compositionPayload))
+}
+
+function installStartupSections(rootSource: string): void {
+  const query = Object.assign(new RQuery(), { id: 90, identity: 'startup-query', name: 'Startup Query' })
+  const section = Object.assign(new RComposition(), { id: 91, identity: 'startup-section', name: 'Startup Section' })
+  const root = Object.assign(new RComposition(), { id: 92, identity: 'startup-root', name: 'Startup Root' })
+  Endge.domain.addQuery(query)
+  Endge.domain.addComposition(section)
+  Endge.domain.addComposition(root)
+
+  const queryPayload: QueryProgramPayload = {
+    type: 'query-rest',
+    sourceVersion: 2,
+    endpoint: '',
+    query: '',
+    props: [{ key: 'name', type: 'String', optional: false, array: false }],
+    requestBody: null,
+    outputs: [{ key: 'value', source: { type: 'response', path: null }, dataViews: [], materialization: { kind: 'source' } }],
+  }
+  const sectionSource = `
+defineComposition({
+  props: defineProps({ name: field('String') }),
+  runtimes: { load: query('startup-query').withProps({ name: prop('name') }) },
+  hooks: [onMount().run('load')],
+  outputs: { value: output().fromRuntime('load').select('value') },
+})
+`
+  Endge.program.beginCompile('test')
+  Endge.program.addArtifact(artifact('query', query.id, query.identity, queryPayload))
+  Endge.program.addArtifact(artifact('composition', section.id, section.identity, compileCompositionSource(sectionSource).artifact!))
+  Endge.program.addArtifact(artifact('composition', root.id, root.identity, compileCompositionSource(rootSource).artifact!))
 }
 
 function makeCompositionPayload(document: any): CompositionProgramPayload {

@@ -12,6 +12,7 @@ import type {
 } from '@/features/core/modules/actions/domain/action.types'
 import type { ActionProgramExecutionOptions } from '@/features/core/modules/actions/services/ActionProgramExecutor'
 import type { DiagnosticsSnapshotOptions, EndgeDiagnosticsSnapshotContentConfiguration } from '@/features/core/modules/diagnostics/domain/types/diagnostics.types'
+import type { TimelineRuntimeActionTarget } from '@/features/core/modules/domain/types/component/sfc/timeline-runtime.types'
 import type { EntityOrigin } from '@/features/core/modules/domain/types/document/entity-management.type'
 import type { ImplementationInvocation, ImplementationProvider } from '@/features/core/modules/implementations/domain/implementation.types'
 import type { EndgeImplementations_Module } from '@/features/core/modules/implementations/EndgeImplementations_Module'
@@ -24,7 +25,7 @@ import { createTableRuntimeActions } from '@/features/core/modules/actions/servi
 import { normalizeActionTargets, validateActionTarget } from '@/features/core/modules/compiler/services/action/action-target-validation'
 import { RAction } from '@/features/core/modules/domain/entities/RAction'
 import { RField } from '@/features/core/modules/domain/entities/RField'
-import { TIMELINE_FOCUS_TASK_ACTION } from '@/features/core/modules/domain/types/component/sfc/intrinsic-events.types'
+import { TIMELINE_RUNTIME_ACTIONS } from '@/features/core/modules/domain/types/component/sfc/timeline-runtime.types'
 import { EndgeModule } from '@/features/federation/EndgeModule'
 
 const SOURCE_PROVIDER_KEY = 'core.action.source'
@@ -540,21 +541,24 @@ export class EndgeActions_Module extends EndgeModule {
   }
 
   private _registerCoreActions(): void {
-    this._defineCodeAction({
-      identity: TIMELINE_FOCUS_TASK_ACTION,
-      displayName: 'Показать задачу Timeline',
-      owner: 'TimelineChart',
-      target: [{ type: 'component.timeline' }],
-      contract: { input: { id: 'String' }, output: 'Boolean' },
-      execute: ({ input, target }) => {
-        const id = (input as { id?: unknown } | null)?.id
-        const chart = target?.value as { focusTask?: (id: string) => boolean } | null
-        if (typeof id !== 'string' || !id.trim() || typeof chart?.focusTask !== 'function') {
-          throw new Error('Timeline focusTask требует id задачи и смонтированный график.')
-        }
-        return chart.focusTask(id)
-      },
-    }, { kind: 'builtin', owner: 'TimelineChart' })
+    for (const [method, [displayName, inputType, outputType]] of Object.entries(TIMELINE_RUNTIME_ACTIONS)) {
+      this._defineCodeAction({
+        identity: `timeline.${method}`,
+        displayName,
+        owner: 'TimelineChart',
+        catalogPath: ['TimelineChart'],
+        target: [{ type: 'component.timeline' }],
+        contract: { input: inputType, output: outputType },
+        execute: ({ input, target }) => {
+          const chart = target?.value as TimelineRuntimeActionTarget | undefined
+          const command = chart?.[method as keyof TimelineRuntimeActionTarget]
+          if (typeof command !== 'function') {
+            throw new TypeError(`Timeline Action "${method}" требует смонтированный график.`)
+          }
+          return command(input)
+        },
+      }, { kind: 'builtin', owner: 'TimelineChart' })
+    }
     this._defineCodeAction({
       identity: BUILTIN_ACTION_IDS.consoleLog,
       displayName: 'Вывод в консоль',

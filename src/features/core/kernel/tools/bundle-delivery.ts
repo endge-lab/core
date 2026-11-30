@@ -2,12 +2,14 @@ import type { BundleDelivery, DeliveryModule } from '../types/endge-bundle.types
 import type { RComponentSFC_IR_Node } from '@/features/core/modules/domain/types/component/sfc/ir.types'
 import type { ExecutionBundle } from '@/features/core/modules/program/domain/types/execution-bundle.types'
 import type { ComponentSFCProgramPayload, ProgramArtifact } from '@/features/core/modules/program/domain/types/program.types'
+import type { ModuleManifest } from '@/features/core/modules/runtime/module/module-artifact'
 import type { ModuleReference } from '@/features/core/modules/runtime/module/module-reference'
 import type { CompositionProgramPayload } from '@/features/core/modules/source/domain/types/composition-source.types'
 import { readExecutionBundle } from '@/features/core/modules/program/tools/execution-bundle'
 import { selectStartupBundle } from '@/features/core/modules/program/tools/startup-bundle'
 import { moduleReferenceKey } from '@/features/core/modules/runtime/module/module-artifact'
 import { isModuleReference } from '@/features/core/modules/runtime/module/module-reference'
+import { readTimelinePresetDefinitions } from '@/features/core/modules/runtime/module/timeline-preset-definition'
 import { bundleObject } from './bundle-json'
 import { validateDeliveryDocuments } from './delivery-domain'
 
@@ -100,16 +102,27 @@ export function readBundleDelivery(bundle: ExecutionBundle, input: unknown): Bun
     return { variants: alternatives }
   }
   const assets: DeliveryModule[] = modules.map((entry) => {
-    const { manifest, js, css } = bundleObject(entry, 'delivery module')
+    const { manifest, js, css, timelinePresets } = bundleObject(entry, 'delivery module')
     const descriptor = bundleObject(manifest, 'module manifest')
     const { identity, version, formatVersion, hostApi } = descriptor
     if (typeof identity !== 'string' || typeof version !== 'string'
-      || !isModuleReference(identity, version) || formatVersion !== 1 || hostApi !== 1
-      || typeof js !== 'string' || js.length === 0 || (css !== undefined && typeof css !== 'string')
+      || !isModuleReference(identity, version) || (formatVersion !== 1 && formatVersion !== 2) || hostApi !== 1
+      || (descriptor.moduleCode !== undefined && typeof descriptor.moduleCode !== 'boolean')
+      || (js !== undefined && (typeof js !== 'string' || !js))
+      || (css !== undefined && (typeof css !== 'string' || !js))
+      || (formatVersion === 1 && (!js || timelinePresets !== undefined || descriptor.moduleCode === true))
+      || (formatVersion === 2 && Boolean(js) !== (descriptor.moduleCode === true))
       || !expected.delete(moduleReferenceKey({ identity, version }))) {
       throw new Error('[Bundle] Invalid, duplicate or unrelated delivery module')
     }
-    return { manifest: { identity, version, formatVersion, hostApi }, js, ...(css === undefined ? {} : { css }) }
+    const moduleManifest = descriptor as unknown as ModuleManifest
+    const definitions = formatVersion === 2 ? readTimelinePresetDefinitions(timelinePresets, moduleManifest) : undefined
+    return {
+      manifest: moduleManifest,
+      ...(js === undefined ? {} : { js }),
+      ...(css === undefined ? {} : { css }),
+      ...(definitions === undefined ? {} : { timelinePresets: definitions }),
+    }
   })
   if (expected.size) {
     throw new Error(`[Bundle] Missing delivery modules: ${[...expected].join(', ')}`)

@@ -122,6 +122,7 @@ export function normalizeEndgeConfiguration(input: unknown): EndgeConfiguration 
   )
   const defaultRenderers = normalizeDefaultRenderers(input.defaultRenderers)
   const timelinePresets = normalizeTimelinePresets(input.timelinePresets)
+  const defaultTimelinePreset = timelinePresets?.find(preset => preset.name === input.defaultTimelinePreset)?.name
 
   const userStateDriver = normalizeUserStateDriver(input.userStateDriver)
   return {
@@ -139,6 +140,7 @@ export function normalizeEndgeConfiguration(input: unknown): EndgeConfiguration 
     defaultSfcAdapterId,
     ...(defaultRenderers ? { defaultRenderers } : {}),
     ...(timelinePresets?.length ? { timelinePresets } : {}),
+    ...(defaultTimelinePreset ? { defaultTimelinePreset } : {}),
     sfcEditing: normalizeSFCEditingConfiguration(input.sfcEditing),
     tooltips: normalizeTooltipConfiguration(input.tooltips),
     diagnostics: normalizeDiagnosticsConfiguration(input.diagnostics),

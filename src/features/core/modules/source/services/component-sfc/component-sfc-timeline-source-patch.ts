@@ -1,10 +1,11 @@
-import type { TimelineRecipeLayout } from '@/features/core/modules/domain/component/timeline-task-recipe'
+import type { TimelineAppearanceSelection } from '@/features/core/modules/domain/component/timeline-appearance'
+import type { TimelineRecipeLayout, TimelineRecipeTarget } from '@/features/core/modules/domain/component/timeline-task-recipe'
 import type { ComponentSFCVisualInspectionOptions } from '@/features/core/modules/domain/types/component/sfc/visual-projection.types'
 import { parseComponentSFC } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-parse'
 import { escapeAttribute, insertChild, setComponentSFCNodeAttributeValue } from '@/features/core/modules/source/services/component-sfc/component-sfc-table-source-patch'
 import { inspectComponentSFCVisual } from '@/features/core/modules/source/services/component-sfc/component-sfc-visual-projection'
 
-const CHART_ATTRIBUTES = new Set(['data', 'title', 'height', 'min-height', 'max-height', 'hidden', 'collapsed', 'columns', 'options', 'preset', 'settings', 'timezone'])
+const CHART_ATTRIBUTES = new Set(['data', 'title', 'height', 'min-height', 'max-height', 'hidden', 'collapsed', 'columns', 'options', 'preset', 'settings', 'preset-state', 'timezone', 'column-presentation', 'marker-settings', 'sort-settings', 'group-appearance', 'interaction-appearance', 'grouping', 'tooltip-settings'])
 const GROUP_ATTRIBUTES = new Set(['sync', 'leader', 'label-width', 'splitter', 'range'])
 
 export interface ComponentSFCTimelineSourcePatch {
@@ -12,6 +13,8 @@ export interface ComponentSFCTimelineSourcePatch {
   name: string
   value: unknown
   binding?: boolean
+  /** A confirmed preset replacement may replace a visual setting bound in Source. */
+  replaceBinding?: boolean
 }
 
 // Patches a single authored attribute; title and context timezone support binding controls.
@@ -30,7 +33,7 @@ export function patchComponentSFCTimelineSource(
     throw new Error(`Атрибут ${patch.name} редактируется в Source.`)
   }
   const bound = projection.attributes.find(attribute => attribute.name === patch.name)?.value
-  if (bound?.kind === 'expression' && patch.name !== 'title' && !(patch.name === 'timezone' && bound.source.trim() === '$context.timezone')) {
+  if (bound?.kind === 'expression' && !patch.replaceBinding && patch.name !== 'title' && !(patch.name === 'timezone' && bound.source.trim() === '$context.timezone')) {
     throw new Error('Привязка Timeline редактируется в Source.')
   }
   const node = findTimelineNode(source, projection.sourceRange.start)
@@ -91,9 +94,12 @@ export function patchComponentSFCTimelineColumns(
 export interface ComponentSFCTimelineRecipeSource {
   id: string
   name: string
+  target?: TimelineRecipeTarget
   kind: string
   when: string
   recipe: TimelineRecipeLayout
+  paused?: boolean
+  selectionHighlight?: false | TimelineAppearanceSelection
 }
 
 export function patchComponentSFCTimelineRecipe(
@@ -101,6 +107,7 @@ export function patchComponentSFCTimelineRecipe(
   chartStart: number,
   recipeStart: number | undefined,
   recipe: ComponentSFCTimelineRecipeSource | null,
+  position: 'replace' | 'after' = 'replace',
 ): string {
   const chart = findTimelineNode(source, chartStart)
   if (chart.tag !== 'TimelineChart') {
@@ -126,14 +133,27 @@ export function patchComponentSFCTimelineRecipe(
   const attrs = [
     ['id', recipe.id],
     ['name', recipe.name],
+    ['target', recipe.target ?? ''],
     ['kind', recipe.kind],
     [':when', recipe.when],
+    [':selection-highlight', recipe.selectionHighlight === undefined ? '' : JSON.stringify(recipe.selectionHighlight)],
   ].filter(([, value]) => Boolean(value)).map(([name, value]) => `${name}="${escapeAttribute(value)}"`)
   const json = JSON.stringify(recipe.recipe).replace(/&/g, '&amp;').replace(/'/g, '&#39;').replace(/</g, '&lt;')
-  const markup = `<TimelineTaskRecipe ${attrs.join(' ')} :recipe='${json}' />`
-  return previous
-    ? source.slice(0, previous.range.start) + markup + source.slice(previous.range.end)
-    : insertChild(source, chart, markup)
+  const markup = `<TimelineTaskRecipe ${attrs.join(' ')}${recipe.paused ? ' paused' : ''} :recipe='${json}' />`
+  if (!previous) {
+    return insertChild(source, chart, markup)
+  }
+  if (position === 'after') {
+    const lineStart = source.lastIndexOf('\n', previous.range.start - 1) + 1
+    const indent = source.slice(lineStart, previous.range.start)
+    const lineEnd = source.indexOf('\n', previous.range.end)
+    if (!indent.trim() && lineEnd >= 0 && !source.slice(previous.range.end, lineEnd).trim()) {
+      const newline = source[lineEnd - 1] === '\r' ? '\r\n' : '\n'
+      return source.slice(0, lineEnd + 1) + indent + markup + newline + source.slice(lineEnd + 1)
+    }
+    return `${source.slice(0, previous.range.end)} ${markup}${source.slice(previous.range.end)}`
+  }
+  return source.slice(0, previous.range.start) + markup + source.slice(previous.range.end)
 }
 
 function findTimelineNode(source: string, start: number) {

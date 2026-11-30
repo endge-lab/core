@@ -1080,6 +1080,7 @@ export class EndgeRuntime_Module extends EndgeModule<EndgeBootContext> {
         runtimeId: host.id,
         storageId: typeof host.meta.persistenceKey === 'string' ? host.meta.persistenceKey : host.id,
         persistence: host.meta.persistence as any,
+        workspace: host.meta.persistInWorkspace === true,
       }))
       host.create()
     }
