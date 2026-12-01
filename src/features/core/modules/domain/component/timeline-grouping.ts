@@ -1,4 +1,13 @@
-export type TimelineGroupingLevel = { field: string } | { expression: string }
+import type { TimelineRecipeLayout } from './timeline-task-recipe'
+import { timelineRecipeExpressions, validateTimelineRecipeLayout } from './timeline-task-recipe'
+
+export interface TimelineGroupingRow {
+  mode: 'columns' | 'full-width'
+  background?: string
+  layout?: TimelineRecipeLayout
+}
+
+export type TimelineGroupingLevel = ({ field: string } | { expression: string }) & { row?: TimelineGroupingRow }
 export type TimelineGroupingValue = string | number | boolean | null
 
 export interface TimelineGroupingSettings {
@@ -27,9 +36,30 @@ export function readTimelineGroupingSettings(value: unknown): TimelineGroupingSe
         || (typeof level.expression === 'string' && level.field === undefined)))))) {
     throw new TypeError('Некорректная группировка строк Timeline.')
   }
-  return value as unknown as TimelineGroupingSettings
+  const settings = value as unknown as TimelineGroupingSettings
+  for (const { row } of settings.levels ?? []) {
+    if (row === undefined) {
+      continue
+    }
+    if (!record(row) || (row.mode !== 'columns' && row.mode !== 'full-width')
+      || (row.background !== undefined && typeof row.background !== 'string')) {
+      throw new TypeError('Некорректное оформление строки группировки Timeline.')
+    }
+    if (row.layout !== undefined) {
+      validateTimelineRecipeLayout(row.layout, { cell: true })
+    }
+  }
+  return settings
 }
 
 export function timelineGroupingExpressions(settings: TimelineGroupingSettings): string[] {
   return settings.mode === 'levels' ? [...new Set((settings.levels ?? []).flatMap(level => 'expression' in level && level.expression.trim() ? [level.expression] : []))] : []
+}
+
+export function timelineGroupingRowExpressions(settings: TimelineGroupingSettings): string[] {
+  if (settings.mode !== 'levels') {
+    return []
+  }
+  return [...new Set(settings.levels?.flatMap(({ row }) =>
+    row?.mode === 'full-width' && row.layout ? timelineRecipeExpressions(row.layout) : []) ?? [])]
 }
