@@ -56,7 +56,10 @@ export interface TimelineMarkerVisual {
   opacity?: number
 }
 
+export type TimelineMarkerArea = 'main' | 'ungrouped' | 'both'
+
 export interface TimelineMarkerAppearance {
+  area?: TimelineMarkerArea
   visual?: TimelineMarkerVisual
   closable?: boolean
   label?: TimelineMarkerValue<string>
@@ -189,7 +192,8 @@ export function readTimelinePersonalMarkerTrigger(value: unknown): ComponentSFCI
 }
 
 function readAppearance(value: Record<string, unknown>): boolean {
-  return (value.closable === undefined || typeof value.closable === 'boolean')
+  return (value.area === undefined || value.area === 'main' || value.area === 'ungrouped' || value.area === 'both')
+    && (value.closable === undefined || typeof value.closable === 'boolean')
     && (value.visual === undefined || isMarkerVisual(value.visual))
     && (value.label === undefined || typeof value.label === 'string' || isTimelineMarkerExpression(value.label))
     && (value.lineStyle === undefined || value.lineStyle === 'solid' || value.lineStyle === 'dashed')

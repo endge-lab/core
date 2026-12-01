@@ -47,7 +47,7 @@ import { normalizeComponentSFCTableSort } from '@/features/core/modules/compiler
 import { normalizeComponentSFCTableColumnVisibility } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-table-visibility'
 import { DEFAULT_ENDGE_SFC_EDITING_CONFIGURATION } from '@/features/core/modules/domain/component/sfc-editing.config'
 import { readTimelineAppearanceSelection, readTimelineGroupAppearance, readTimelineInteractionAppearance, timelineGroupAppearanceExpressions, timelineGroupCellRecipeExpressions, timelineGroupCellTooltipExpressions } from '@/features/core/modules/domain/component/timeline-appearance'
-import { readTimelineGroupingSettings, timelineGroupingExpressions } from '@/features/core/modules/domain/component/timeline-grouping'
+import { readTimelineGroupingSettings, timelineGroupingExpressions, timelineGroupingRowExpressions } from '@/features/core/modules/domain/component/timeline-grouping'
 import { isTimelineRecipeTarget, TIMELINE_RECIPE_EXPRESSION_PREFIX, timelineRecipeExpressions, validateTimelineRecipeLayout } from '@/features/core/modules/domain/component/timeline-task-recipe'
 import { readTimelineTooltipSettings, timelineRecipeTooltipExpressions, timelineTooltipExpressions, validateTimelineRecipeTooltips } from '@/features/core/modules/domain/component/timeline-tooltips'
 import { createEmptyComponentDependencies } from '@/features/core/modules/domain/types/component/component-core.types'
@@ -90,6 +90,9 @@ export interface ComponentSFCTemplateCompileContext {
 
   // Определяет явные имена корневых Variant вложенного пользовательского компонента.
   resolveComponentVariants?: (identity: string) => string[] | null
+
+  // Проверяет, что SFC раскрывается в одну диаграмму со стабильным ключом.
+  isTimelineChartComponent?: (identity: string) => boolean
 
   // Effective defaults завершения edit session для текущего build context.
   sfcEditing?: EndgeSFCEditingConfiguration
@@ -471,13 +474,26 @@ function compileElementNode(
     const children = element.children.filter(child => child.kind !== 'text' || Boolean(child.value.trim()))
     const invalid = element.tag === 'TimelineChart'
       ? children.some(child => child.kind !== 'element' || (child.tag !== 'TimelineTaskRecipe' && child.tag !== 'Column'))
-      : children.some(child => child.kind !== 'element' || child.tag !== 'TimelineChart')
+      : children.some((child) => {
+          if (child.kind !== 'element') {
+            return true
+          }
+          if (child.tag === 'TimelineChart') {
+            return false
+          }
+          const identity = child.props.is?.kind === 'literal' ? child.props.is.value : undefined
+          return child.tag !== 'Component'
+            || Boolean(child.port || child.editable || child.directives.for)
+            || typeof identity !== 'string'
+            || !identity.trim()
+            || context.isTimelineChartComponent?.(identity) === false
+        })
     if (invalid) {
       diagnostics.push({
         severity: 'error',
         code: 'sfc-timeline-children',
         message: element.tag === 'TimelineGroup'
-          ? 'TimelineGroup принимает только прямые дочерние TimelineChart.'
+          ? 'TimelineGroup принимает TimelineChart или статическую ссылку на компонент с одним корневым TimelineChart и явным id или :key.'
           : 'TimelineChart принимает только прямые дочерние Column и TimelineTaskRecipe.',
         sourcePath: `template.${id}`,
         start: node.range.start,
@@ -496,10 +512,11 @@ function compileElementNode(
             continue
           }
           const groupAppearance = name === 'group-appearance' ? readTimelineGroupAppearance(literal.value) : undefined
+          const grouping = name === 'grouping' ? readTimelineGroupingSettings(literal.value) : undefined
           const expressions = name === 'interaction-appearance'
             ? readTimelineInteractionAppearance(literal.value).dragAppearance?.rules?.map(rule => rule.when).filter(source => source.trim()) ?? []
-            : name === 'grouping'
-              ? timelineGroupingExpressions(readTimelineGroupingSettings(literal.value))
+            : grouping
+              ? timelineGroupingExpressions(grouping)
               : name === 'tooltip-settings'
                 ? timelineTooltipExpressions(readTimelineTooltipSettings(literal.value))
                 : timelineGroupAppearanceExpressions(groupAppearance ?? {})
@@ -516,6 +533,15 @@ function compileElementNode(
               locals,
               sourcePath: `template.${id}.${name}`,
             }).diagnostics)
+          }
+          if (grouping) {
+            for (const expression of timelineGroupingRowExpressions(grouping)) {
+              diagnostics.push(...compileComponentSFCExpression(expression, {
+                props: context.props,
+                locals: [...locals, '$value'],
+                sourcePath: `template.${id}.${name}`,
+              }).diagnostics)
+            }
           }
           if (groupAppearance) {
             for (const expression of timelineGroupCellRecipeExpressions(groupAppearance)) {

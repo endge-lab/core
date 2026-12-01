@@ -97,6 +97,9 @@ export interface ComponentSFCCompileOptions {
   // Определяет явные корневые variants одного вложенного пользовательского компонента.
   resolveComponentVariants?: (identity: string) => string[] | null
 
+  // Проверяет, что SFC раскрывается в одну диаграмму со стабильным ключом.
+  isTimelineChartComponent?: (identity: string) => boolean
+
   // Определяет внешнее объявление Type Registry для именованного контракта SFC.
   resolveTypeDefinition?: (identity: string) => TypeSourceDefinition | null
 
@@ -152,6 +155,7 @@ export function compileComponentSFC(
     resolveComponentPortManifest: options.resolveComponentPortManifest,
     resolvePortProvider: options.resolvePortProvider,
     resolveComponentVariants: options.resolveComponentVariants,
+    isTimelineChartComponent: options.isTimelineChartComponent,
     sfcEditing: options.sfcEditing,
   })
   for (const eventName of templateResult.emittedEvents) {

@@ -2059,6 +2059,7 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
         resolvePortProvider: (identity, expectedKind) => this._resolvePortProvider(identity, expectedKind),
         resolveComponentPortManifest: identity => this._resolveComponentPortManifest(identity, sfcEditing),
         resolveComponentVariants: identity => this._resolveComponentVariantNames(identity),
+        isTimelineChartComponent: identity => this._isTimelineChartComponent(identity),
         resolveTypeDefinition: identity => this._resolveTypeDefinition(identity),
         sfcEditing,
       })
@@ -2072,6 +2073,23 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
         this._componentPortManifestResolving.delete(entity.identity)
       }
     }
+  }
+
+  private _isTimelineChartComponent(identity: string): boolean {
+    const component = Endge.domain.getComponentSFC(identity)
+    if (!component) {
+      return false
+    }
+    const roots = parseComponentSFC(component.source).ast?.template?.roots.filter(node =>
+      node.kind === 'element' || (node.kind === 'text' && node.content.trim()),
+    )
+    const root = roots?.[0]
+    return roots?.length === 1
+      && root?.kind === 'element'
+      && root.tag === 'TimelineChart'
+      && !root.directives.some(directive => directive.name === 'for')
+      && (root.attributes.some(attribute => attribute.name === 'id' && Boolean(attribute.value?.trim()))
+        || root.directives.some(directive => directive.name === 'key' && Boolean(directive.expression?.trim())))
   }
 
   /**

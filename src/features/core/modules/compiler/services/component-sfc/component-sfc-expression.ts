@@ -1,5 +1,6 @@
 import type { Node } from '@babel/types'
 import type { EndgeRuntimeContextSnapshot } from '@/features/core/modules/context/domain/context-persistence.types'
+import type { TimelineTooltipArea } from '@/features/core/modules/domain/component/timeline-tooltips'
 import type { RComponentDiagnostic } from '@/features/core/modules/domain/types/component/component-core.types'
 
 import type {
@@ -10,6 +11,7 @@ import type {
 } from '@/features/core/modules/domain/types/component/sfc/ir.types'
 import type { EndgeConfigurationSchemaEntry } from '@/features/core/modules/source/domain/types/configuration-source.types'
 import { parseExpression } from '@babel/parser'
+import { TIMELINE_TOOLTIP_AREAS } from '@/features/core/modules/domain/component/timeline-tooltips'
 import { lowerComponentSFCExpression } from './component-sfc-expression-ir'
 
 const SFC_PLATFORM_LOCALS = new Set(['$table', '$row', '$column', '$cell'])
@@ -50,7 +52,7 @@ export interface ComponentSFCExpressionCompletionRequest {
 export interface ComponentSFCExpressionCompletion {
   label: string
   insertText: string
-  kind: 'variable' | 'property' | 'configuration'
+  kind: 'variable' | 'property' | 'configuration' | 'value'
   detail: string
   documentation?: string
   replace: {
@@ -163,6 +165,20 @@ const TIMELINE_POINTER_MEMBER_DETAILS = {
   dragAction: 'Доступное действие перетаскивания',
 }
 
+const TIMELINE_POINTER_AREA_DETAILS: Readonly<Record<TimelineTooltipArea, string>> = {
+  'task': 'Балка задачи, в том числе неназначенной',
+  'task-group': 'Сводная балка группы задач',
+  'background': 'Фоновый интервал',
+  'group': 'Ячейка в колонке групп',
+  'group-header': 'Заголовок колонки групп',
+  'time-scale': 'Шкала времени',
+  'chart': 'Свободное место основной диаграммы',
+  'ungrouped': 'Свободное место панели неназначенных задач',
+  'point': 'Точка на диаграмме',
+  'link': 'Связь на диаграмме',
+  'scrollbar': 'Полоса прокрутки',
+}
+
 const RUNTIME_CONTEXT_DETAILS: Readonly<Record<string, string>> = {
   workspace: 'Идентификатор рабочего пространства',
   facets: 'Выбранные фасеты',
@@ -214,7 +230,14 @@ export function resolveComponentSFCExpressionCompletions(
 ): ComponentSFCExpressionCompletion[] {
   const source = String(request.source ?? '')
   const cursor = Math.max(0, Math.min(source.length, Number(request.cursor) || 0))
-  if (isInsideQuotedExpression(source, cursor)) {
+  const quoted = findExpressionQuote(source, cursor)
+  if (request.scope === 'timeline-tooltip') {
+    const areas = completeTimelinePointerArea(source, cursor, quoted)
+    if (areas) {
+      return areas
+    }
+  }
+  if (quoted) {
     return []
   }
 
@@ -256,6 +279,37 @@ export function resolveComponentSFCExpressionCompletions(
         replace: { start: cursor - token.length, end: replacementEnd },
       }))
     : suggestions
+}
+
+function completeTimelinePointerArea(
+  source: string,
+  cursor: number,
+  quoted: ExpressionQuote | undefined,
+): ComponentSFCExpressionCompletion[] | undefined {
+  const comparison = source.slice(0, quoted?.start ?? cursor)
+  if (!/(?<![\w$.])\$timeline\??\.pointer\??\.area\s*(?:={2,3}|!={1,2})\s*$/.test(comparison)) {
+    return undefined
+  }
+
+  const after = source.slice(cursor)
+  if (quoted?.character === '`' || (!quoted && !/^\s*(?:[)\]},?:]|&&|\|\||$)/.test(after))) {
+    return []
+  }
+
+  const start = quoted ? quoted.start + 1 : cursor
+  const prefix = source.slice(start, cursor).toLowerCase()
+  const end = cursor + (quoted ? (/^[a-z-]*/i.exec(after)?.[0].length ?? 0) : 0)
+  const closingQuote = quoted?.character ?? '\''
+  const replaceEnd = quoted && source[end] === closingQuote ? end + 1 : end
+  return TIMELINE_TOOLTIP_AREAS
+    .filter(area => area.startsWith(prefix))
+    .map(area => ({
+      label: area,
+      insertText: `${quoted ? '' : closingQuote}${area}${closingQuote}`,
+      kind: 'value',
+      detail: TIMELINE_POINTER_AREA_DETAILS[area],
+      replace: { start, end: replaceEnd },
+    }))
 }
 
 function expressionRoots(request: ComponentSFCExpressionCompletionRequest): readonly ExpressionCompletionCandidate[] {
@@ -430,9 +484,14 @@ function isExpressionIdentifier(value: string): boolean {
   return value !== '__proto__' && value !== 'constructor' && value !== 'prototype' && /^[A-Z_$][\w$]*$/i.test(value)
 }
 
-function isInsideQuotedExpression(source: string, cursor: number): boolean {
-  let quote: '\'' | '"' | '`' | null = null
-  const interpolations: number[] = []
+interface ExpressionQuote {
+  character: '\'' | '"' | '`'
+  start: number
+}
+
+function findExpressionQuote(source: string, cursor: number): ExpressionQuote | undefined {
+  let quote: ExpressionQuote | undefined
+  const interpolations: { depth: number, quote: ExpressionQuote }[] = []
   for (let index = 0; index < cursor; index += 1) {
     const character = source[index]
     if (character === '\\') {
@@ -440,31 +499,31 @@ function isInsideQuotedExpression(source: string, cursor: number): boolean {
       continue
     }
     if (quote) {
-      if (quote === '`' && character === '$' && source[index + 1] === '{') {
-        interpolations.push(1)
-        quote = null
+      if (quote.character === '`' && character === '$' && source[index + 1] === '{') {
+        interpolations.push({ depth: 1, quote })
+        quote = undefined
         index += 1
         continue
       }
-      if (character === quote) {
-        quote = null
+      if (character === quote.character) {
+        quote = undefined
       }
       continue
     }
-    const depth = interpolations.length - 1
-    if (depth >= 0 && character === '{') {
-      interpolations[depth] += 1
+    const interpolation = interpolations.at(-1)
+    if (interpolation && character === '{') {
+      interpolation.depth += 1
     }
-    else if (depth >= 0 && character === '}' && --interpolations[depth] === 0) {
+    else if (interpolation && character === '}' && --interpolation.depth === 0) {
       interpolations.pop()
-      quote = '`'
+      quote = interpolation.quote
       continue
     }
     if (character === '\'' || character === '"' || character === '`') {
-      quote = character
+      quote = { character, start: index }
     }
   }
-  return quote != null
+  return quote
 }
 
 // Возвращает статический fallback из `t(key, fallback)` без i18n/runtime-контекста.

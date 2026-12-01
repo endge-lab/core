@@ -214,4 +214,28 @@ defineProps<{ flight: FlightLeg; namespace: string }>()
       expect.objectContaining({ label: 'metaOf', kind: 'property' }),
     ])
   })
+
+  it('дополняет область под курсором в сравнении и заменяет ввод целиком', () => {
+    const complete = (source: string, cursor = source.length) => resolveComponentSFCExpressionCompletions({
+      source,
+      cursor,
+      scope: 'timeline-tooltip',
+    })
+    const comparison = '$timeline.pointer.area === '
+    expect(complete(comparison)).toContainEqual(expect.objectContaining({
+      label: 'group-header',
+      insertText: '\'group-header\'',
+    }))
+
+    const partial = `${comparison}'group-`
+    const source = `${partial}old' && true`
+    expect(complete(source, partial.length)).toEqual([
+      expect.objectContaining({
+        label: 'group-header',
+        insertText: 'group-header\'',
+        replace: { start: comparison.length + 1, end: source.indexOf(' &&') },
+      }),
+    ])
+    expect(complete(`$task.kind === "group-`)).toEqual([])
+  })
 })
