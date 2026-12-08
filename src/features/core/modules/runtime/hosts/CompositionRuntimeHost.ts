@@ -739,6 +739,8 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
     let disposed = false
     let generation = 0
     let activation: Promise<RuntimeHost<any, any>> | null = null
+    let deactivation: Promise<void> | null = null
+    let activationProps: Record<string, unknown> = {}
     let transition: Promise<unknown> = Promise.resolve()
     const startupErrors = this._startupErrors
     const getRuntime = (): RuntimeHost<any, any> | null => this._children.get(descriptor.path) ?? null
@@ -755,16 +757,25 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
     const deactivate = (): Promise<void> => {
       generation += 1
       activation = null
+      activationProps = {}
       const runtime = getRuntime()
       // Отменяем acquire до ожидания transition, иначе незавершённый mount блокирует cleanup.
       const stopping = runtime ? Endge.runtime.destroyRuntimeTreeAsync(runtime.id) : Promise.resolve()
       void stopping.catch(() => {})
-      return enqueue(async () => {
+      const next = enqueue(async () => {
         try {
           await stopping
         }
         finally { this._forgetRuntime(descriptor.path) }
       })
+      deactivation = next
+      const clear = () => {
+        if (deactivation === next) {
+          deactivation = null
+        }
+      }
+      void next.then(clear, clear)
+      return next
     }
     return {
       path: descriptor.path,
@@ -780,9 +791,22 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
       },
       get runtime() { return getRuntime() },
       get lastError() { return startupErrors.get(descriptor.path) ?? null },
-      activate: () => {
+      activate: (options) => {
         if (disposed) {
           return Promise.reject(new Error(`[CompositionRuntimeHost] Runtime handle "${descriptor.path}" is disposed.`))
+        }
+        const props = { ...options?.props }
+        const keys = Object.keys(props)
+        if (keys.length > 0) {
+          if (descriptor.kind !== 'composition') {
+            return Promise.reject(new Error(`[CompositionRuntimeHost] Activation props require a nested Composition: "${descriptor.path}".`))
+          }
+          if ((activation || (!deactivation && getRuntime())) && (
+            keys.length !== Object.keys(activationProps).length
+            || keys.some(key => !Object.hasOwn(activationProps, key) || !Object.is(activationProps[key], props[key]))
+          )) {
+            return Promise.reject(new Error(`[CompositionRuntimeHost] Deactivate "${descriptor.path}" before activating it with different props.`))
+          }
         }
         if (activation) {
           return activation
@@ -799,7 +823,7 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
           try {
             const created = !getRuntime()
             if (created) {
-              await this._createChild(descriptor)
+              await this._createChild(descriptor, props)
             }
             const runtime = getRuntime()
             if (!runtime) {
@@ -833,10 +857,16 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
             throw error
           }
         })
+        if (keys.length > 0) {
+          activationProps = props
+        }
         activation = next
         const clear = () => {
           if (activation === next) {
             activation = null
+            if (!getRuntime()) {
+              activationProps = {}
+            }
           }
         }
         void next.then(clear, clear)
@@ -1377,7 +1407,10 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
     }
   }
 
-  private async _createChild(descriptor: CompositionProgramPayload['runtimes'][number]): Promise<void> {
+  private async _createChild(
+    descriptor: CompositionProgramPayload['runtimes'][number],
+    activationProps: Record<string, unknown> = {},
+  ): Promise<void> {
     if (descriptor.kind === 'filter-view') {
       const source = this._children.get(descriptor.identity) as FilterRuntimeHost | undefined
       if (!source || source.entityType !== 'filter' || source.runtimeType !== 'filter-runtime-host') {
@@ -1457,12 +1490,24 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
 
     if (descriptor.kind === 'composition') {
       this._assertCompositionCycle(descriptor.identity)
+      const keys = Object.keys(activationProps)
+      if (keys.length > 0) {
+        const childArtifact = this.getArtifactReader()
+          ?.getArtifact<CompositionProgramPayload>('composition', model.id ?? descriptor.identity)
+        const childPayload = childArtifact?.payload
+        const invalid = keys.find(key => !childPayload?.props.some(prop => prop.key === key))
+        if (invalid !== undefined) {
+          throw new Error(`[CompositionRuntimeHost] Undeclared activation prop "${invalid}" for "${descriptor.path}".`)
+        }
+      }
     }
 
-    const initialProps = Object.fromEntries(
-      Object.entries(this._compiledInputs(descriptor.name))
-        .map(([key, binding]) => [key, this._readBinding(binding)]),
-    )
+    const initialProps = {
+      ...Object.fromEntries(Object.entries(this._compiledInputs(descriptor.name))
+        .filter(([key]) => !Object.hasOwn(activationProps, key))
+        .map(([key, binding]) => [key, this._readBinding(binding)])),
+      ...activationProps,
+    }
     const basePath = `${this.basePath}.children.${encodePathPart(descriptor.name)}.props`
     const meta: Record<string, unknown> = {
       instance: descriptor.name,
@@ -1477,7 +1522,7 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
       meta.controllerDependencies = Object.fromEntries(Object.entries(descriptor.controllerDependencies ?? {}).map(([name, binding]) => [name, 'store' in binding ? { ...binding, store: this._requireStoreRuntime(binding.store) } : binding]))
     }
     if (descriptor.kind === 'composition') {
-      meta.input = this._makeInputSource(descriptor.name)
+      meta.input = this._makeInputSource(descriptor.name, activationProps)
       const dataRuntimes = Object.fromEntries(
         (this.getArtifactPayload()?.graph.dataInputs ?? [])
           .filter(connection => connection.targetRuntime === descriptor.name)
@@ -2066,10 +2111,13 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
   /**
    * Материализует authored bindings в единый runtime input source child Composition.
    */
-  private _makeInputSource(runtimeName: string): RuntimeHostInputSource {
-    const literals: Record<string, unknown> = {}
+  private _makeInputSource(runtimeName: string, overrides: Record<string, unknown>): RuntimeHostInputSource {
+    const literals = { ...overrides }
     const bindings: Record<string, RuntimeHostRaphInputBinding> = {}
     for (const [name, binding] of Object.entries(this._compiledInputs(runtimeName))) {
+      if (Object.hasOwn(overrides, name)) {
+        continue
+      }
       if (binding.kind === 'literal') {
         literals[name] = binding.value
         continue
