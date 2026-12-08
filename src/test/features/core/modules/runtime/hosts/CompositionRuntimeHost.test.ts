@@ -38,6 +38,40 @@ describe('проверка Runtime-сессия Composition', () => {
     Raph.reset()
   })
 
+  it('передаёт overrides ручной активации до onMount и освобождает их при деактивации', async () => {
+    const calls: unknown[] = []
+    vi.spyOn(QueryRuntimeHost.prototype, 'run').mockImplementation(function (this: QueryRuntimeHost) {
+      calls.push(this.getProps().name)
+      return Promise.resolve({})
+    })
+    installStartupSections(`
+defineComposition({
+  props: defineProps({ name: field('String') }),
+  runtimes: {
+    section: composition('startup-section').activateOn(manual()).withProps({ name: prop('name') }),
+  },
+})
+`)
+    const session = await Endge.runtime.composition.mount('startup-root', { props: { name: 'bound' } })
+    const handle = session.host.getRuntimeHandle('section')!
+    expect(calls).toEqual([])
+    await expect(handle.activate({ props: { missing: true } })).rejects.toThrow('Undeclared activation prop')
+
+    const active = handle.activate({ props: { name: 'first' } })
+    expect(handle.activate({ props: { name: 'first' } })).toBe(active)
+    await expect(handle.activate({ props: { name: 'second' } })).rejects.toThrow('Deactivate')
+    await active
+    expect(calls).toEqual(['first'])
+
+    const stopping = handle.deactivate()
+    await handle.activate({ props: { name: 'second' } })
+    await stopping
+    await handle.deactivate()
+    await handle.activate()
+    expect(calls).toEqual(['first', 'second', 'bound'])
+    await session.unmount()
+  })
+
   it('по запросу материализует изолированные inline preview props и props на основе RMock', () => {
     Endge.context.setDataMode('mock')
     const mock = new RMock()

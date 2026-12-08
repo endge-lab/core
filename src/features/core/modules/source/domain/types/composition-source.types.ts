@@ -444,12 +444,17 @@ export interface CompositionRuntimeHostHandle extends RuntimeHost<'composition',
   getDataPath: (name: string, path?: string) => string
 }
 
+export interface CompositionRuntimeActivationOptions {
+  /** Overrides declared props for this activation of a nested Composition. */
+  props?: Record<string, unknown>
+}
+
 export interface CompositionRuntimeActivationHandle {
   readonly path: string
   readonly state: 'inactive' | 'active' | 'paused' | 'disposed'
   readonly runtime: RuntimeHost<any, any> | null
   readonly lastError?: string | null
-  activate: () => Promise<RuntimeHost<any, any>>
+  activate: (options?: CompositionRuntimeActivationOptions) => Promise<RuntimeHost<any, any>>
   pause: () => Promise<void>
   resume: () => Promise<void>
   deactivate: () => Promise<void>
