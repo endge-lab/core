@@ -4,6 +4,23 @@ import { compileComponentSFC } from '@/features/core/modules/compiler/services/c
 import { isComponentSFCBuiltInTag } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-template'
 
 describe('компиляция Component SFC', () => {
+  it('разрешает повторять подключённую диаграмму в TimelineGroup по ключу вызова', () => {
+    const source = (attributes: string) => `<script setup lang="ts">
+const props = defineProps<{ resources: Array<{ id: string }> }>()
+</script>
+<template>
+  <TimelineGroup>
+    <Component for="resource in props.resources" ${attributes} :resource="resource" />
+  </TimelineGroup>
+</template>`
+    const options = { isTimelineChartComponent: (identity: string) => identity === 'resource-chart' }
+    expect(compileComponentSFC(source('is="resource-chart" :key="resource.id"'), options).diagnostics).toEqual([])
+    expect(compileComponentSFC(source('is="resource-chart"'), options).diagnostics.map(item => item.code))
+      .toContain('sfc-timeline-member-key')
+    expect(compileComponentSFC(source('is="other" :key="resource.id"'), options).diagnostics.map(item => item.code))
+      .toContain('sfc-timeline-children')
+  })
+
   it('извлекает preview props без изменения контракта компонента', () => {
     const result = compileComponentSFC(`<script setup lang="ts">
 defineProps<{
