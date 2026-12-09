@@ -483,7 +483,7 @@ function compileElementNode(
           }
           const identity = child.props.is?.kind === 'literal' ? child.props.is.value : undefined
           return child.tag !== 'Component'
-            || Boolean(child.port || child.editable || child.directives.for)
+            || Boolean(child.port || child.editable)
             || typeof identity !== 'string'
             || !identity.trim()
             || context.isTimelineChartComponent?.(identity) === false
@@ -493,7 +493,7 @@ function compileElementNode(
         severity: 'error',
         code: 'sfc-timeline-children',
         message: element.tag === 'TimelineGroup'
-          ? 'TimelineGroup принимает TimelineChart или статическую ссылку на компонент с одним корневым TimelineChart и явным id или :key.'
+          ? 'TimelineGroup принимает TimelineChart или Component со статическим is и одним корневым TimelineChart с явным id или :key.'
           : 'TimelineChart принимает только прямые дочерние Column и TimelineTaskRecipe.',
         sourcePath: `template.${id}`,
         start: node.range.start,
@@ -601,11 +601,11 @@ function compileElementNode(
       }
     }
     if (element.tag === 'TimelineGroup' && element.children.some(child => child.kind === 'element'
-      && child.tag === 'TimelineChart' && child.directives.for && !child.directives.key)) {
+      && (child.tag === 'TimelineChart' || child.tag === 'Component') && child.directives.for && !child.directives.key)) {
       diagnostics.push({
         severity: 'error',
         code: 'sfc-timeline-member-key',
-        message: 'Повторяемому TimelineChart внутри группы нужен ключ :key.',
+        message: 'Повторяемому TimelineChart или Component внутри группы нужен ключ :key.',
         sourcePath: `template.${id}`,
         start: node.range.start,
         end: node.range.end,
