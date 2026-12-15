@@ -14,6 +14,46 @@ describe('сохранение EndgeContext', () => {
     installLocalStorageMock()
   })
 
+  it('расширяет зоны только в текущем профиле и сбрасывает удалённую активную зону', () => {
+    const configuration = vi.spyOn(Endge.configuration, 'current', 'get').mockReturnValue({
+      ...TEST_ENDGE_WORKSPACE.configuration,
+      defaultTimezone: 'UTC',
+      timezones: [{ identity: 'UTC', displayName: 'Universal' }],
+    })
+    const resolved = vi.spyOn(Endge.configuration, 'isResolved', 'get').mockReturnValue(true)
+    const context = new EndgeContext_Module()
+    try {
+      context.setCurrentWorkspace('a')
+      context.setCurrentUser('first')
+      context.setUserTimezones(['UTC', 'Asia/Dubai', 'Asia/Dubai', 'Invalid/Zone', '+04:00'])
+      expect(context.userTimezones).toEqual(['Asia/Dubai'])
+      expect(context.availableTimezones).toEqual([
+        { identity: 'UTC', displayName: 'Universal' },
+        { identity: 'Asia/Dubai', displayName: 'Asia/Dubai' },
+      ])
+      context.setCurrentTimezone('Asia/Dubai')
+      expect(context.currentTimezone).toBe('Asia/Dubai')
+      context.setCurrentWorkspace('b')
+      expect(context.userTimezones).toEqual([])
+      expect(context.currentTimezone).toBe('UTC')
+      context.setCurrentWorkspace('a')
+      expect(context.currentTimezone).toBe('Asia/Dubai')
+      context.setCurrentUser('second')
+      expect(context.userTimezones).toEqual([])
+      expect(context.currentTimezone).toBe('UTC')
+      context.setCurrentUser('first')
+      expect(context.currentTimezone).toBe('Asia/Dubai')
+      context.setUserTimezones([])
+      expect(context.currentTimezone).toBe('UTC')
+      context.setCurrentTimezone('Asia/Dubai')
+      expect(context.currentTimezone).toBe('UTC')
+    }
+    finally {
+      resolved.mockRestore()
+      configuration.mockRestore()
+    }
+  })
+
   it('синхронизирует новые ключи без регистрации, сохраняя область приложения и локальные исключения', async () => {
     const configuration = vi.spyOn(Endge.configuration, 'current', 'get').mockReturnValue({
       ...TEST_ENDGE_WORKSPACE.configuration,

@@ -801,7 +801,7 @@ function normalizeTimezones(input: unknown): EndgeTimezoneDefinition[] {
   return result
 }
 
-function isValidTimezone(identity: string): boolean {
+export function isValidTimezone(identity: string): boolean {
   if (identity === 'local') {
     return true
   }
