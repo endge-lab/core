@@ -1,5 +1,5 @@
 import type { EndgeBootContext, EndgeBootMode } from '@/features/core/kernel/types/bootstrap.types'
-import type { EndgeConfiguration } from '@/features/core/modules/configuration/domain/types/configuration.type'
+import type { EndgeConfiguration, EndgeTimezoneDefinition } from '@/features/core/modules/configuration/domain/types/configuration.type'
 import type { ContextEvent } from '@/features/core/modules/context/domain/context-events.types'
 import type {
   EndgeContextPersistenceConfig,
@@ -40,7 +40,8 @@ import {
   LEGACY_TIMEZONE_STORAGE_KEY,
 } from '@/features/core/kernel/config/kernel.config'
 import { Endge } from '@/features/core/kernel/endge'
-import { createEndgePublicConfigurationSnapshot } from '@/features/core/modules/configuration/domain/endge-configuration'
+import { createEndgePublicConfigurationSnapshot, isValidTimezone } from '@/features/core/modules/configuration/domain/endge-configuration'
+import { resolveContextOptions } from '@/features/core/modules/context/domain/context-options'
 import { DisabledContextAdapter } from '@/features/core/modules/context/persistence/adapters/DisabledContextAdapter'
 import { LocalStorageContextAdapter } from '@/features/core/modules/context/persistence/adapters/LocalStorageContextAdapter'
 import {
@@ -108,6 +109,8 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
   private _themePreference: string | null = null
   private _hostDefaultTheme: string | null = null
   private _currentTimezone = DEFAULT_TIMEZONE
+  private _timezoneScope?: string
+  private _userTimezones: string[] = []
   private _pendingTimezone: string | null = null
   private _workspaceDataMode: EndgeDataMode = 'live'
   private _dataModeOverride: EndgeDataMode | null = null
@@ -137,6 +140,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
    */
   public override setup(ctx: EndgeBootContext): void {
     this._bootMode = ctx.mode ?? 'application'
+    this._timezoneScope = undefined
     this._appId = normalizeOptionalText(ctx.appId) ?? 'default'
     this._themeUserStateId = undefined
     this._executionContextLocked = false
@@ -159,6 +163,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     this._hostDefaultTheme = normalizeOptionalText(ctx.ui?.defaultTheme)
     this._reloadThemePreference()
     this._applyThemePreference(this._activeConfiguration())
+    this._reloadTimezones()
     this._executionContextLocked = true
     this._raphProjectionActive = true
     this._syncPersistentContextToRaph()
@@ -190,6 +195,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     this._executionContextLocked = false
     this._raphProjectionActive = false
     this._hostSessionIdentity = null
+    this._timezoneScope = undefined
     this._themeUserStateId = undefined
     this.notify()
   }
@@ -429,6 +435,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
    */
   public override notify(): void {
     void this._syncWorkspaceState()
+    this._reloadTimezones()
     if (this._reloadThemePreference()) {
       this._applyThemePreference(this._activeConfiguration())
     }
@@ -662,6 +669,7 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
         this._currentLocale = this._normalizeLocale(locale, configuration)
         this._pendingLocale = configuration ? null : locale
       }
+      this._reloadTimezones(true)
       const timezone = this._readAppearancePreference(userId, TIMEZONE_STATE_KEY, legacy?.timezone)
       if (timezone) {
         this._currentTimezone = this._normalizeTimezone(timezone, configuration)
@@ -1247,6 +1255,70 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     return changed
   }
 
+  /** Дополнения профиля не изменяют конфигурацию Workspace и документы фасетов. */
+  public get userTimezones(): readonly string[] {
+    return [...this._userTimezones]
+  }
+
+  public get availableTimezones(): EndgeTimezoneDefinition[] {
+    return this._timezoneOptions(this._activeConfiguration()?.timezones ?? [], this._userTimezones)
+  }
+
+  public setUserTimezones(identities: readonly string[]): void {
+    if (this._bootMode === 'debugger') {
+      return
+    }
+    this._reloadTimezones()
+    const configuration = this._activeConfiguration()
+    const presets = configuration?.timezones ?? []
+    const options = this._timezoneOptions(presets, identities)
+    const removedCurrent = configuration && !options.some(option => option.identity === this._currentTimezone)
+    this._userTimezones = options.slice(presets.length).map(option => option.identity)
+    const user = this.getCurrentUserStateId()
+    if (user && this._currentWorkspace) {
+      this.setUserState(user, this._timezoneOptionsKey(), this._userTimezones)
+    }
+    if (removedCurrent) {
+      this.setCurrentTimezone(configuration.defaultTimezone)
+    }
+    else {
+      this.notify()
+    }
+  }
+
+  private _timezoneOptions(presets: EndgeTimezoneDefinition[], identities: readonly string[]): EndgeTimezoneDefinition[] {
+    const additions = identities.filter(id => typeof id === 'string').map(identity => ({ identity, displayName: identity }))
+    return resolveContextOptions(presets, additions, ({ identity }) =>
+      identity !== 'local' && !/^[+-]/.test(identity) && isValidTimezone(identity))
+  }
+
+  private _timezoneOptionsKey(): string {
+    return `appearance.timezones.${encodeURIComponent(this._currentWorkspace ?? '')}`
+  }
+
+  private _reloadTimezones(refresh = false): void {
+    if (this._bootMode === 'debugger') {
+      return
+    }
+    const user = this.getCurrentUserStateId()
+    const scope = JSON.stringify([this._appId, this._currentWorkspace, user])
+    if (!refresh && this._timezoneScope === scope) {
+      return
+    }
+    const changed = this._timezoneScope !== undefined && this._timezoneScope !== scope
+    this._timezoneScope = scope
+    const saved = user && this._currentWorkspace ? this.getUserState<unknown>(user, this._timezoneOptionsKey()) : null
+    this._userTimezones = Array.isArray(saved) ? this._timezoneOptions([], saved).map(option => option.identity) : []
+    const configuration = this._activeConfiguration()
+    const preferred = user ? this.getUserState<string>(user, TIMEZONE_STATE_KEY) : null
+    if (preferred || changed || refresh) {
+      const fallback = changed && user ? configuration?.defaultTimezone ?? DEFAULT_TIMEZONE : this._currentTimezone
+      const value = normalizeOptionalText(preferred) ?? fallback
+      this._currentTimezone = this._normalizeTimezone(value, configuration)
+      this._pendingTimezone = configuration ? null : value
+    }
+  }
+
   /**
    * Возвращает текущую временную зону контекста.
    */
@@ -1331,7 +1403,9 @@ export class EndgeContext_Module extends EndgeModule<EndgeBootContext> {
     if (!configuration) {
       return value
     }
-    return configuration.timezones.some(item => item.identity === value) ? value : configuration.defaultTimezone
+    return configuration.timezones.some(item => item.identity === value) || this._userTimezones.includes(value)
+      ? value
+      : configuration.defaultTimezone
   }
 
   /**
