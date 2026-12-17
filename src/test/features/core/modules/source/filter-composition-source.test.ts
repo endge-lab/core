@@ -564,6 +564,65 @@ defineComposition({
     ]))
   })
 
+  it('компилирует onChange поля Store в источник обновления Query', () => {
+    const result = compileCompositionSource(`
+defineComposition({
+  data: { selection: store('schedule-selection') },
+  runtimes: { flights: query('load-flights') },
+  hooks: [onChange(fromData('selection.filter.season')).debounce(20).run('flights')],
+})
+`)
+
+    expect(result.diagnostics).toEqual([])
+    expect(result.artifact?.graph.updates).toEqual([{
+      id: 'hook:0:fromData(selection.filter.season)->flights',
+      source: { kind: 'data', data: 'selection', path: 'filter.season' },
+      targetRuntime: 'flights',
+      updateKind: 'run',
+      debounceMs: 20,
+    }])
+  })
+
+  it.each([
+    ['fromData(\'selection\')', 'composition-hook-data-path'],
+    ['fromData(\'selection.filter..season\')', 'composition-hook-data-path'],
+    ['fromData(\'selection.filter\', \'season\')', 'composition-hook-data-path'],
+    ['fromData(path)', 'composition-hook-data-path'],
+    ['fromData(\'missing.filter\')', 'composition-hook-data-store'],
+    ['fromData(\'airports.values\')', 'composition-hook-data-store'],
+    ['fromData(\'selection.filter\').get(\'season\')', 'composition-hook-change-source'],
+  ])('отклоняет неподдерживаемый источник %s', (source, code) => {
+    const result = compileCompositionSource(`
+defineComposition({
+  data: { selection: store('schedule-selection'), airports: vocab('airports') },
+  runtimes: { flights: query('load-flights') },
+  hooks: [onChange(${source}).run('flights')],
+})
+`)
+
+    expect(result.artifact).toBeNull()
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code, sourcePath: 'hooks.0' }))
+  })
+
+  it.each([
+    ['filter', 'filter'],
+    ['filter.season', 'filter'],
+    ['filter', 'filter.season'],
+  ])('отклоняет цикл через Store при чтении %s и публикации в %s', (source, target) => {
+    const result = compileCompositionSource(`
+defineComposition({
+  data: { selection: store('schedule-selection') },
+  runtimes: {
+    flights: query('load-flights').storeTo(data('selection'), { '${target}': output('result') }),
+  },
+  hooks: [onChange(fromData('selection.${source}')).run('flights')],
+})
+`)
+
+    expect(result.artifact).toBeNull()
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'composition-binding-cycle' }))
+  })
+
   it('компилирует необязательное создание пользовательского компонента для представления Filter', () => {
     const result = compileCompositionSource(`
 defineComposition({

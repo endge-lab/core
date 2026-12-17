@@ -928,12 +928,22 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
       }
     }
     for (const connection of payload.graph.updates) {
-      const sourcePath = connection.source.kind === 'runtime-output'
-        ? this._requireOutputBridge(connection.source.runtime, connection.source.output)
-        : this._materializeBinding('__hooks__', connection.id, {
+      const source = connection.source
+      let sourcePath: string
+      switch (source.kind) {
+        case 'runtime-output':
+          sourcePath = this._requireOutputBridge(source.runtime, source.output)
+          break
+        case 'data':
+          sourcePath = this._requireDataPath(source.data, source.path)
+          break
+        case 'prop':
+          sourcePath = this._materializeBinding('__hooks__', connection.id, {
             kind: 'expression',
-            expression: { type: 'read', source: 'prop', path: connection.source.path },
+            expression: { type: 'read', source: 'prop', path: source.path },
           })
+          break
+      }
       this._updateSourcePaths.set(connection.id, sourcePath)
     }
     for (const connection of payload.graph.publications) {
@@ -1863,7 +1873,10 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
         id: connection.id,
         sourcePath,
         update: { kind: connection.updateKind },
-        policy: { debounceMs: connection.debounceMs },
+        policy: {
+          debounceMs: connection.debounceMs,
+          ...(connection.source.kind === 'data' ? { distinct: 'structural' } : {}),
+        },
       }))
     }
 

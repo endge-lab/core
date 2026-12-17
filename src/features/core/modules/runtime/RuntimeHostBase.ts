@@ -21,6 +21,8 @@ import type { RuntimeKind } from '@/features/core/modules/runtime/domain/runtime
 
 import { EventBus } from '@endge/utils'
 import { Raph } from '@raphy-js/raph'
+import cloneDeep from 'lodash/cloneDeep.js'
+import isEqual from 'lodash/isEqual.js'
 
 import { RUNTIME_NODE_UPDATE_PHASE_NAME } from '@/features/core/modules/runtime/domain/runtime-host.types'
 
@@ -92,7 +94,7 @@ export abstract class RuntimeHostBase<
   private _raphNodes = new Map<string, RaphNode>()
 
   private _inputBindings = new Map<string, RuntimeHostInputBinding>()
-  private _updateBindings = new Map<string, RuntimeHostUpdateBinding>()
+  private _updateBindings = new Map<string, RuntimeHostUpdateBinding & { lastValue?: unknown }>()
   private _updateDisposers = new Map<string, Array<() => void>>()
   private _updateTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private _quiesced = false
@@ -294,6 +296,13 @@ export abstract class RuntimeHostBase<
         continue
       }
       matchedBinding = true
+      if (binding.policy?.distinct === 'structural') {
+        const value = Raph.get(binding.sourcePath)
+        if (isEqual(value, binding.lastValue)) {
+          continue
+        }
+        binding.lastValue = cloneDeep(value)
+      }
 
       const update: RuntimeHostResolvedUpdate = {
         bindingId: binding.id,
@@ -373,7 +382,12 @@ export abstract class RuntimeHostBase<
     }
 
     this._unbindUpdate(id)
-    const normalized: RuntimeHostUpdateBinding = { ...binding, id, sourcePath }
+    const normalized = {
+      ...binding,
+      id,
+      sourcePath,
+      lastValue: binding.policy?.distinct === 'structural' ? cloneDeep(Raph.get(sourcePath)) : undefined,
+    }
     this._updateBindings.set(id, normalized)
     const disposers = [this.watchRuntimePaths(sourcePath, () => {})]
     this._updateDisposers.set(id, disposers)
