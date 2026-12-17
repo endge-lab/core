@@ -117,6 +117,25 @@ defineProps<{
     ])
   })
 
+  it('инвалидирует SFC при изменении коллекции, которую читает if колонки', () => {
+    const result = compileComponentSFC(`<script setup lang="ts">
+defineProps<{ data: { rows: { id: string }[], showDefaults: boolean } }>()
+</script>
+<template>
+  <Flex>
+    <Table :rows="data.rows">
+      <Column key="id" if="data.rows.length > 0" />
+    </Table>
+    <Table :rows="data.rows">
+      <Column key="id" if="data.showDefaults" />
+    </Table>
+  </Flex>
+</template>`)
+
+    expect(result.diagnostics.filter(item => item.severity === 'error')).toEqual([])
+    expect(result.runtimeDependencies.boundaries.map(boundary => boundary.requiresRenderOnSourceChange)).toEqual([true, true])
+  })
+
   it('собирает чтения props из input-примитивов только для отображения', () => {
     const ir = compileComponentSFC(`<script setup lang="ts">
 defineProps<{

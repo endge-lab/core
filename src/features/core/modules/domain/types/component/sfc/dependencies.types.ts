@@ -68,6 +68,9 @@ export interface RComponentSFC_RuntimeBoundaryDependency {
   // Пути контекста, используемые внутри границы; они инвалидируют всю границу.
   contextReads: string[][]
 
+  // Изменение коллекции требует пересчёта условий на колонках в SFC.
+  requiresRenderOnSourceChange?: true
+
   // Колонки таблицы, которые можно обновлять точечно.
   columns: RComponentSFC_RuntimeTableColumnDependency[]
 }
