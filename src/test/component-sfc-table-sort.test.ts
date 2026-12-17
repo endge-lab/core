@@ -3,6 +3,7 @@ import type { RComponentSFC_IR_ElementNode } from '@/features/core/modules/domai
 import { describe, expect, it } from 'vitest'
 import { compileComponentSFC } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-compile'
 import { normalizeComponentSFCTableSort } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-table-sort'
+import { getComponentSFCTagAttributeContract } from '@/features/core/modules/domain/types/component/sfc/tag-attribute-contract.types'
 
 describe('сортировка таблицы Component SFC', () => {
   it('использует естественный comparator для сортируемых колонок без явной сортировки', () => {
@@ -73,6 +74,36 @@ describe('сортировка таблицы Component SFC', () => {
       expect.objectContaining({
         severity: 'error',
         code: 'sfc-table-default-sort-column-missing',
+      }),
+    ]))
+  })
+
+  it('поддерживает контракт атрибута Table manual-sorting и alias manualSorting', () => {
+    const contract = getComponentSFCTagAttributeContract('Table', 'manual-sorting')
+    expect(contract).toMatchObject({
+      name: 'manual-sorting',
+      aliases: ['manualSorting'],
+      values: [true, false],
+      defaultValue: false,
+    })
+    expect(getComponentSFCTagAttributeContract('Table', 'manualSorting')).toBe(contract)
+
+    const validResult = compileComponentSFC(createTableSource(`
+      <Column key="number" title="Flight" sortable />
+    `, {
+      tableAttrs: 'manual-sorting',
+    }))
+    expect(validResult.diagnostics.filter(item => item.severity === 'error')).toEqual([])
+
+    const invalidResult = compileComponentSFC(createTableSource(`
+      <Column key="number" title="Flight" sortable />
+    `, {
+      tableAttrs: 'manual-sorting="server"',
+    }))
+    expect(invalidResult.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        severity: 'error',
+        code: 'sfc-template-attribute-value-invalid',
       }),
     ]))
   })
