@@ -724,6 +724,102 @@ defineComposition({
     await session.unmount()
   })
 
+  it('перезапускает Query по изменившемуся полю подключённого Store и освобождает подписку при деактивации', async () => {
+    vi.useFakeTimers()
+    const request = vi.spyOn(Endge.runtime.query, 'executeArtifact').mockImplementation(async ({ props }) => props.filter)
+    const store = new RStore()
+    store.id = 50
+    store.identity = 'schedule-selection'
+    store.source = `defineStore({
+      data: {
+        selection: value({ filter: { season: 'summer' }, note: '' }),
+        result: value(null),
+      },
+    })`
+    const query = new RQuery()
+    query.id = 51
+    query.identity = 'load-schedule'
+    const child = new RComposition()
+    child.id = 52
+    child.identity = 'schedule-requests'
+    const parent = new RComposition()
+    parent.id = 53
+    parent.identity = 'schedule-page'
+    Endge.domain.addStore(store)
+    Endge.domain.addQuery(query)
+    Endge.domain.addComposition(child)
+    Endge.domain.addComposition(parent)
+
+    Endge.program.beginCompile('test')
+    Endge.program.addArtifact(artifact('store', store.id, store.identity, Endge.source.compile('store', store.source).artifact as StoreSourceArtifact))
+    Endge.program.addArtifact(artifact('query', query.id, query.identity, {
+      type: 'query-rest',
+      sourceVersion: 2,
+      endpoint: '',
+      query: '',
+      props: [{ key: 'filter', type: 'Object', optional: false, array: false }],
+      requestBody: null,
+      outputs: [{ key: 'result', source: { type: 'response', path: null }, dataViews: [], materialization: { kind: 'source' } }],
+    } satisfies QueryProgramPayload))
+    Endge.program.addArtifact(artifact('composition', child.id, child.identity, compileCompositionSource(`
+defineComposition({
+  data: { filters: store('schedule-selection').injected() },
+  runtimes: {
+    request: query('load-schedule')
+      .withProps({ filter: fromData('filters.selection.filter') })
+      .storeTo(data('filters'), { result: output('result') }),
+  },
+  hooks: [onChange(fromData('filters.selection.filter')).debounce(20).run('request')],
+})
+`).artifact!))
+    Endge.program.addArtifact(artifact('composition', parent.id, parent.identity, compileCompositionSource(`
+defineComposition({
+  data: { settings: store('schedule-selection') },
+  runtimes: {
+    schedule: composition('schedule-requests').withData({ filters: data('settings') }),
+  },
+})
+`).artifact!))
+
+    const session = await Endge.runtime.composition.mount(parent.identity)
+    const storeRuntime = Endge.runtime.getRuntimeHostsByEntity('store', store.identity, 'app')[0] as StoreRuntimeHost
+    await vi.advanceTimersByTimeAsync(20)
+    expect(request).not.toHaveBeenCalled()
+
+    storeRuntime.set('selection.note', 'edited')
+    storeRuntime.set('selection', { filter: { season: 'summer' }, note: 'replaced' })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(request).not.toHaveBeenCalled()
+
+    storeRuntime.set('selection.filter.season', 'autumn')
+    await vi.advanceTimersByTimeAsync(15)
+    Raph.batch(() => {
+      storeRuntime.set('selection.filter.season', 'winter')
+      storeRuntime.set('selection.note', 'updated in the same batch')
+    })
+    await vi.advanceTimersByTimeAsync(19)
+    expect(request).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ props: { filter: { season: 'winter' } } }))
+    expect(storeRuntime.get('result')).toEqual({ season: 'winter' })
+
+    storeRuntime.set('selection.filter.season', 'spring')
+    await session.host.getRuntimeHandle('schedule')!.deactivate()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(storeRuntime.get('selection.filter.season')).toBe('spring')
+
+    await session.host.getRuntimeHandle('schedule')!.activate()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(request).toHaveBeenCalledTimes(1)
+    storeRuntime.set('selection.filter.season', 'summer')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(storeRuntime.get('result')).toEqual({ season: 'summer' })
+    await session.unmount()
+  })
+
   it('передаёт публичные props во вложенные и самостоятельные Composition до запуска их запросов onMount', async () => {
     const run = vi.spyOn(QueryRuntimeHost.prototype, 'run').mockResolvedValue({})
     const query = new RQuery()

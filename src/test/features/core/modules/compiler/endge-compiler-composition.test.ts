@@ -573,6 +573,42 @@ defineComposition({
     ])
   })
 
+  it('проверяет объявление корневого поля Store для onChange при связывании документов', () => {
+    const query = new RQuery()
+    query.id = 28
+    query.identity = 'schedule'
+    query.name = 'Schedule'
+    query.sourceVersion = 2
+    query.source = `defineQuery({
+      kind: 'rest',
+      request: { endpoint: 'https://example.test', path: '/schedule', method: 'GET' },
+    })`
+    Endge.domain.addQuery(query)
+    Endge.compiler.buildQuery(query)
+
+    const store = new RStore()
+    store.id = 30
+    store.identity = 'schedule-selection'
+    store.name = 'Schedule selection'
+    store.source = `defineStore({ data: { filter: value({ season: 'summer' }) } })`
+    Endge.domain.addStore(store)
+    Endge.compiler.buildStore(store)
+
+    const composition = createComposition()
+    composition.source = `defineComposition({
+      data: { selection: store('schedule-selection') },
+      runtimes: { request: query('schedule') },
+      hooks: [onChange(fromData('selection.filter.season')).run('request')],
+    })`
+
+    expect(Endge.compiler.buildComposition(composition).status).toBe('valid')
+    composition.source = composition.source.replace('selection.filter.season', 'selection.missing.season')
+    expect(Endge.compiler.buildComposition(composition).diagnostics).toContainEqual(expect.objectContaining({
+      code: 'composition-hook-data-field-missing',
+      sourcePath: 'hooks.selection.missing.season',
+    }))
+  })
+
   it('оставляет ошибки preview fixtures неблокирующими и индексирует зависимости RMock', () => {
     const stringType = new RType('String')
     stringType.identity = 'String'

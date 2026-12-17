@@ -212,6 +212,7 @@ export interface CompositionRuntimeChildHandle {
 export type CompositionChangeSource
   = | { kind: 'runtime-output', runtime: string, output: string }
     | { kind: 'prop', path: string }
+    | { kind: 'data', data: string, path: string }
 
 export type CompositionHook
   = | { kind: 'mount', target: string }

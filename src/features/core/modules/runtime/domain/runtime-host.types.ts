@@ -270,6 +270,7 @@ export interface RuntimeHostUpdateBinding {
   }
   policy?: {
     debounceMs?: number
+    distinct?: 'structural'
   }
 }
 

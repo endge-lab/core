@@ -3619,6 +3619,19 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
         continue
       }
       const hookSource = hook.source
+      if (hookSource.kind === 'data') {
+        const store = storeArtifacts.get(hookSource.data)
+        const root = hookSource.path.split('.')[0]
+        if (store && !store.data.some(field => field.key === root)) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'composition-hook-data-field-missing',
+            message: `Hook source "${hookSource.data}.${root}" не объявлен в Store.`,
+            sourcePath: `hooks.${hookSource.data}.${hookSource.path}`,
+          })
+        }
+        continue
+      }
       if (hookSource.kind === 'prop') {
         const prop = hookSource.path.split('.')[0]
         if (!payload.props.some(item => item.key === prop)) {

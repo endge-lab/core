@@ -2147,7 +2147,7 @@ function readHooks(
       diagnostics.push(diagnostic('error', 'composition-hook-debounce', 'debounce должен быть целым числом от 0 до 60000.', `hooks.${index}`, element))
       return
     }
-    const source = readChangeSource(chain.base, runtimeNames, propNames, diagnostics, `hooks.${index}`)
+    const source = readChangeSource(chain.base, runtimeNames, propNames, data, diagnostics, `hooks.${index}`)
     if (source) {
       hooks.push({ kind: 'change', source, target, debounceMs })
     }
@@ -2358,12 +2358,13 @@ function readChangeSource(
   call: t.CallExpression,
   runtimeNames: Set<string>,
   propNames: Set<string>,
+  data: CompositionDataDescriptor[],
   diagnostics: DiagnosticDraft[],
   sourcePath: string,
 ): Extract<CompositionHook, { kind: 'change' }>['source'] | null {
   const argument = call.arguments[0]
   if (call.arguments.length !== 1 || !argument || !t.isExpression(argument)) {
-    diagnostics.push(diagnostic('error', 'composition-hook-change-source', 'onChange принимает runtime.output или prop(path).', sourcePath, call))
+    diagnostics.push(diagnostic('error', 'composition-hook-change-source', 'onChange принимает runtime.output, prop(path) или fromData(alias.path).', sourcePath, call))
     return null
   }
 
@@ -2393,14 +2394,30 @@ function readChangeSource(
     return { kind: 'prop', path }
   }
 
-  diagnostics.push(diagnostic('error', 'composition-hook-change-source', 'onChange принимает runtime.output или prop(path).', sourcePath, argument))
+  if (t.isCallExpression(expression) && t.isIdentifier(expression.callee, { name: 'fromData' })) {
+    const reference = readStringArgument(expression, 0) ?? ''
+    const [alias, ...segments] = reference.split('.')
+    if (expression.arguments.length !== 1 || !alias || !segments.length || segments.some(segment => !segment.trim())) {
+      diagnostics.push(diagnostic('error', 'composition-hook-data-path', 'onChange(fromData(...)) требует путь к полю Store в формате alias.path.', sourcePath, expression))
+      return null
+    }
+    if (!data.some(item => item.kind === 'store' && (item.path ?? item.name) === alias)) {
+      diagnostics.push(diagnostic('error', 'composition-hook-data-store', `onChange(fromData(...)) требует объявленный Store alias "${alias}".`, sourcePath, expression))
+      return null
+    }
+    return { kind: 'data', data: alias, path: segments.join('.') }
+  }
+
+  diagnostics.push(diagnostic('error', 'composition-hook-change-source', 'onChange принимает runtime.output, prop(path) или fromData(alias.path).', sourcePath, argument))
   return null
 }
 
 function formatChangeSource(source: Extract<CompositionHook, { kind: 'change' }>['source']): string {
-  return source.kind === 'runtime-output'
-    ? `${source.runtime}.${source.output}`
-    : `prop(${source.path})`
+  switch (source.kind) {
+    case 'runtime-output': return `${source.runtime}.${source.output}`
+    case 'prop': return `prop(${source.path})`
+    case 'data': return `fromData(${source.data}.${source.path})`
+  }
 }
 
 function readOutputs(
@@ -2625,6 +2642,15 @@ function validateRuntimeCycles(
     }
     else if (hook.kind === 'change' && hook.source.kind === 'runtime-output') {
       edges.set(hook.target, [...(edges.get(hook.target) ?? []), hook.source.runtime])
+    }
+    else if (hook.kind === 'change' && hook.source.kind === 'data') {
+      const { data, path } = hook.source
+      const publishers = runtimes.filter(runtime => runtime.storeTo.some(publication => (
+        publication.data === data && Object.keys(publication.fields).some(target => (
+          target === path || target.startsWith(`${path}.`) || path.startsWith(`${target}.`)
+        ))
+      )))
+      edges.set(hook.target, [...(edges.get(hook.target) ?? []), ...publishers.map(runtime => runtime.name)])
     }
   }
   const visiting = new Set<string>()
