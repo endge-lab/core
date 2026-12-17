@@ -1009,6 +1009,7 @@ export class ComponentSFCRuntimeHost extends RuntimeHostBase<
           sourceProp: boundary.sourceProp,
           sourcePath: boundary.sourcePath,
           rowKey: boundary.rowKey,
+          ...(boundary.requiresRenderOnSourceChange ? { requiresRenderOnSourceChange: true } : {}),
         },
       })
 
@@ -1051,6 +1052,7 @@ export class ComponentSFCRuntimeHost extends RuntimeHostBase<
         columnKey: column.key,
         columnIndex: column.index,
         rowReads: column.rowReads,
+        ...(boundary.requiresRenderOnSourceChange ? { requiresRenderOnSourceChange: true } : {}),
       },
     })
 
@@ -1298,6 +1300,9 @@ export class ComponentSFCRuntimeHost extends RuntimeHostBase<
 
   private _makeBoundaryPatch(ctx: RuntimeHostUpdateContext): RuntimeBoundaryPatch | null {
     const meta = ctx.node.meta ?? {}
+    if (meta.requiresRenderOnSourceChange === true) {
+      return null
+    }
     if (meta.boundaryType === 'timeline') {
       const sourcePath = this._resolveBoundarySourcePath(meta)
       return sourcePath ? createRuntimeTimelineDataPatch(ctx, String(meta.boundaryId ?? ''), sourcePath) : null

@@ -32,6 +32,7 @@ export function analyzeComponentSFCRuntimeDependencies(
   const seenContext = new Set<string>()
   const seenVocabs = new Set<string>()
   const timelineData = new Map<string, RComponentSFC_IR_Value>()
+  const columnConditions: RComponentSFC_IR_Read[] = []
 
   for (const call of ir.script.portCalls) {
     collectValueDependencies(call.input, props, result, seen, seenVocabs)
@@ -42,7 +43,7 @@ export function analyzeComponentSFCRuntimeDependencies(
   for (const node of ir.template.roots) {
     collectNodeDependencies(node, props, result, seen, seenVocabs)
     collectRootContextDependencies(node, props, result.context, seenContext)
-    collectBoundaryDependencies(node, props, result, timelineData)
+    collectBoundaryDependencies(node, props, result, timelineData, columnConditions)
     collectMetaNodeDependencies(node, result.meta ??= [], null)
   }
 
@@ -83,6 +84,17 @@ export function analyzeComponentSFCRuntimeDependencies(
 
       // A root watch takes precedence over every boundary on that prop.
       result.boundaries = result.boundaries.filter(boundary => boundary.kind !== 'timeline' || !rootProps.has(boundary.sourceProp))
+    }
+  }
+
+  // A row patch bypasses the SFC render pass that evaluates structural conditions.
+  const conditionReads = columnConditions.flatMap(read => normalizePropDependency(read, props) ?? [])
+  for (const boundary of result.boundaries) {
+    if (boundary.kind === 'table' && conditionReads.some(read => (
+      read.prop === boundary.sourceProp
+      && read.path.slice(0, boundary.sourcePath.length).every((part, index) => part === boundary.sourcePath[index])
+    ))) {
+      boundary.requiresRenderOnSourceChange = true
     }
   }
 
@@ -364,6 +376,7 @@ function collectBoundaryDependencies(
   props: Set<string>,
   result: RComponentSFC_RuntimeDependencies,
   timelineData: Map<string, RComponentSFC_IR_Value>,
+  columnConditions: RComponentSFC_IR_Read[],
   repeated = false,
 ): void {
   if (node.kind !== 'element') {
@@ -372,6 +385,11 @@ function collectBoundaryDependencies(
 
   const insideLoop = repeated || Boolean(node.directives.for)
   if (node.tag === 'Table') {
+    for (const child of node.children) {
+      if (child.kind === 'element' && child.tag === 'Column' && child.directives.if?.kind === 'expression') {
+        columnConditions.push(...child.directives.if.reads)
+      }
+    }
     const boundary = createTableBoundaryDependency(node, props)
     if (boundary) {
       result.boundaries.push(boundary)
@@ -397,7 +415,7 @@ function collectBoundaryDependencies(
   }
 
   for (const child of node.children) {
-    collectBoundaryDependencies(child, props, result, timelineData, insideLoop)
+    collectBoundaryDependencies(child, props, result, timelineData, columnConditions, insideLoop)
   }
 }
 

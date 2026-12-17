@@ -569,9 +569,12 @@ export class EndgeUIJsonRenderer {
     })
     tableContext.consumerScope = `${context.consumerScope}/table:${node.id}`
     const columnNodes = node.children.filter((child): child is RComponentSFC_IR_ElementNode => child.kind === 'element' && child.tag === 'Column')
-    const columns = columnNodes.map((columnNode, index) => {
+    const activeColumnNodes = columnNodes
+      .map((columnNode, sourceIndex) => ({ columnNode, sourceIndex }))
+      .filter(({ columnNode }) => !columnNode.directives.if || Boolean(this._evaluate(columnNode.directives.if, tableContext)))
+    const columns = activeColumnNodes.map(({ columnNode, sourceIndex }, index) => {
       const columnProps = this._evaluateProps(columnNode, tableContext)
-      const key = String(columnProps.key ?? this._evaluate(columnNode.directives.key, tableContext) ?? staticKey(columnNode) ?? columnProps.field ?? `column_${index}`)
+      const key = String(columnProps.key ?? this._evaluate(columnNode.directives.key, tableContext) ?? staticKey(columnNode) ?? columnProps.field ?? `column_${sourceIndex}`)
       const column: EndgeUITableColumn = { key, title: String(columnProps.title ?? columnProps.name ?? key) }
       const width = Number(columnProps.width ?? columnProps.size)
       if (Number.isFinite(width) && width > 0) {
