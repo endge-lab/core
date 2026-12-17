@@ -97,4 +97,15 @@ describe('актуальность Program перед runtime side effects', () 
     expect(Endge.program.getStoreArtifact('fresh-store')).toBeNull()
     expect(Endge.program.getStoreArtifact('renamed-store')?.status).toBe('valid')
   })
+
+  it('обнаруживает мутацию updatedAt Date без создания нового объекта', () => {
+    const { model } = store()
+    const updatedAt = new Date('2026-01-01T00:00:00.000Z')
+    ;(model as { updatedAt?: unknown }).updatedAt = updatedAt
+    Endge.compiler.buildStore(model)
+    expect(Endge.program.getStoreArtifact(model.id)?.status).toBe('valid')
+
+    updatedAt.setTime(Date.parse('2026-01-02T00:00:00.000Z'))
+    expect(Endge.program.getStoreArtifact(model.id)?.status).toBe('error')
+  })
 })

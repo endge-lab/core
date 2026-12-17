@@ -68,6 +68,7 @@ export class EndgeProgram_Module extends EndgeModule {
   private _catalog: CompiledProgramCatalog = { folders: {}, documents: {} }
   private _compiledContext: CompiledContextDescriptor | null = null
   private _catalogIsCurrent: (() => boolean) | null = null
+  private _immutableBundle = false
 
   public get programId(): string | null {
     return this._programId
@@ -112,8 +113,9 @@ export class EndgeProgram_Module extends EndgeModule {
     if (options.scope !== undefined && !['complete-model', 'startup-composition'].includes(options.scope)) {
       throw new Error('[Bundle] Unsupported export scope')
     }
+    const checked = new Set<ProgramArtifactKey>()
     for (const artifact of this._artifacts.values()) {
-      this.getArtifactByRef(artifact.ref)
+      this._getArtifact(artifact.ref.entityType, artifact.ref.id ?? artifact.ref.identity, checked)
     }
     if (
       !this._programId
@@ -201,6 +203,7 @@ export class EndgeProgram_Module extends EndgeModule {
     this._componentIdentityByTag = tags
     this._freshnessChecks.clear()
     this._validating.clear()
+    this._immutableBundle = ![...artifacts.values()].some(hasStaleDiagnostic)
     this._catalogIsCurrent = null
     this._hostActions = value.requirements.hostActions ?? []
     this._catalog = value.catalog
@@ -261,6 +264,7 @@ export class EndgeProgram_Module extends EndgeModule {
     artifact: ProgramArtifact<TPayload>,
     isCurrent?: () => boolean,
   ): ProgramArtifact<TPayload> {
+    this._immutableBundle = false
     this._hostActions = []
     this._programId = null
     const key = this._keyFor(artifact.ref.entityType, artifact.ref.id)
@@ -349,53 +353,94 @@ export class EndgeProgram_Module extends EndgeModule {
     entityType: ProgramEntityType,
     idOrIdentity: string | number,
   ): ProgramArtifact<TPayload> | null {
+    return this._getArtifact<TPayload>(entityType, idOrIdentity, null).artifact
+  }
+
+  private _getArtifact<TPayload = unknown>(
+    entityType: ProgramEntityType,
+    idOrIdentity: string | number,
+    checked: Set<ProgramArtifactKey> | null,
+  ): { artifact: ProgramArtifact<TPayload> | null, cycleSkipped: boolean } {
     const key = this._keyFor(entityType, idOrIdentity)
     const resolvedKey = this._artifacts.has(key)
       ? key
       : this._indexByIdentity.get(key)
     const artifact = resolvedKey ? this._artifacts.get(resolvedKey) : null
-    if (
-      artifact
-      && resolvedKey
-      && artifact.status !== 'error'
-      && !this._validating.has(resolvedKey)
-    ) {
-      this._validating.add(resolvedKey)
-      try {
-        if (this._freshnessChecks.get(resolvedKey)?.() === false) {
-          this._markStale(artifact, 'program-artifact-stale')
-        }
-        else {
-          for (const dependency of artifact.dependencies) {
-            const target
-              = this.getArtifact(
-                dependency.entityType as ProgramEntityType,
-                dependency.id ?? dependency.identity,
-              )
-              ?? (dependency.identity
-                ? this.getArtifact(
-                    dependency.entityType as ProgramEntityType,
-                    dependency.identity,
-                  )
-                : null)
-            if (
-              target?.diagnostics.some(
-                diagnostic =>
-                  diagnostic.code === 'program-artifact-stale'
-                  || diagnostic.code === 'program-dependency-stale',
-              )
-            ) {
-              this._markStale(artifact, 'program-dependency-stale')
-              break
-            }
-          }
-        }
-      }
-      finally {
-        this._validating.delete(resolvedKey)
+    if (!artifact || !resolvedKey || artifact.status === 'error') {
+      return {
+        artifact: (artifact as ProgramArtifact<TPayload> | null) ?? null,
+        cycleSkipped: false,
       }
     }
-    return (artifact as ProgramArtifact<TPayload> | null) ?? null
+    if (this._immutableBundle && this._freshnessChecks.size === 0) {
+      return {
+        artifact: artifact as ProgramArtifact<TPayload>,
+        cycleSkipped: false,
+      }
+    }
+    if (checked?.has(resolvedKey)) {
+      return {
+        artifact: artifact as ProgramArtifact<TPayload>,
+        cycleSkipped: false,
+      }
+    }
+    if (this._validating.has(resolvedKey)) {
+      return {
+        artifact: artifact as ProgramArtifact<TPayload>,
+        cycleSkipped: true,
+      }
+    }
+
+    this._validating.add(resolvedKey)
+    let cycleSkipped = false
+    try {
+      if (this._freshnessChecks.get(resolvedKey)?.() === false) {
+        this._markStale(artifact, 'program-artifact-stale')
+      }
+      else if (artifact.dependencies.length > 0) {
+        const visited = checked ?? new Set<ProgramArtifactKey>()
+        for (const dependency of artifact.dependencies) {
+          const primaryId = dependency.id ?? dependency.identity
+          let lookup = this._getArtifact(
+            dependency.entityType as ProgramEntityType,
+            primaryId,
+            visited,
+          )
+          if (
+            !lookup.artifact
+            && dependency.identity
+            && dependency.id != null
+            && String(dependency.id) !== String(dependency.identity)
+          ) {
+            lookup = this._getArtifact(
+              dependency.entityType as ProgramEntityType,
+              dependency.identity,
+              visited,
+            )
+          }
+          if (lookup.cycleSkipped) {
+            cycleSkipped = true
+          }
+          if (lookup.artifact && hasStaleDiagnostic(lookup.artifact)) {
+            this._markStale(artifact, 'program-dependency-stale')
+            break
+          }
+        }
+        if (!cycleSkipped) {
+          visited.add(resolvedKey)
+        }
+      }
+      else if (checked) {
+        checked.add(resolvedKey)
+      }
+    }
+    finally {
+      this._validating.delete(resolvedKey)
+    }
+    return {
+      artifact: artifact as ProgramArtifact<TPayload>,
+      cycleSkipped,
+    }
   }
 
   /**
@@ -611,6 +656,7 @@ export class EndgeProgram_Module extends EndgeModule {
     this._artifacts.clear()
     this._freshnessChecks.clear()
     this._validating.clear()
+    this._immutableBundle = false
     this._indexByIdentity.clear()
     this._componentIdentityByTag.clear()
     this._status = 'valid'
@@ -694,6 +740,14 @@ export class EndgeProgram_Module extends EndgeModule {
   ): ProgramArtifactKey {
     return `${entityType}:${String(idOrIdentity ?? '').trim()}`
   }
+}
+
+function hasStaleDiagnostic(artifact: ProgramArtifact): boolean {
+  return artifact.diagnostics.some(
+    diagnostic =>
+      diagnostic.code === 'program-artifact-stale'
+      || diagnostic.code === 'program-dependency-stale',
+  )
 }
 
 function mergeStatus(

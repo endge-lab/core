@@ -116,6 +116,13 @@ export const ENDGE_SFC_TAG_ATTRIBUTE_CONTRACTS = {
       validate: false,
     },
     {
+      name: 'manual-sorting',
+      aliases: ['manualSorting'],
+      values: [true, false],
+      defaultValue: false,
+      description: 'Отключает клиентскую пересортировку строк, сохраняя индикаторы сортировки и событие sortChanged.',
+    },
+    {
       name: 'column-pin',
       aliases: ['columnPin'],
       values: ENDGE_SFC_TABLE_COLUMN_PIN_MODES,
