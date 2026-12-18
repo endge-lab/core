@@ -326,6 +326,7 @@ export * from '@/features/core/modules/source/services/component-sfc/component-s
 export * from '@/features/core/modules/source/services/component-sfc/component-sfc-metadata-source-patch'
 export * from '@/features/core/modules/runtime/services/RuntimeStrategyRegistry'
 export * from '@/features/core/modules/runtime/services/SFCRenderInspectionSession'
+export * from '@/features/core/modules/runtime/services/SFCRenderInspectionAttachment'
 export * from '@/features/core/modules/actions/services/table-actions'
 export * from '@/features/core/modules/runtime/services/strategies/ActionRuntimeStrategy'
 export * from '@/features/core/modules/runtime/services/strategies/ComponentSFCRuntimeStrategy'

@@ -31,6 +31,7 @@ import { RuntimeAppScope } from '@/features/core/modules/runtime/RuntimeAppScope
 import { RuntimeHostRegistry } from '@/features/core/modules/runtime/RuntimeHostRegistry'
 import { RuntimeScope } from '@/features/core/modules/runtime/RuntimeScope'
 import { RuntimeStrategyRegistry } from '@/features/core/modules/runtime/services/RuntimeStrategyRegistry'
+import { SFCRenderInspectionAttachment } from '@/features/core/modules/runtime/services/SFCRenderInspectionAttachment'
 import { findSimulationRuntime } from '@/features/core/modules/runtime/services/simulation/find-simulation-runtime'
 import { ActionRuntimeStrategy } from '@/features/core/modules/runtime/services/strategies/ActionRuntimeStrategy'
 import { ComponentSFCRuntimeStrategy } from '@/features/core/modules/runtime/services/strategies/ComponentSFCRuntimeStrategy'
@@ -56,6 +57,8 @@ export class EndgeRuntime_Module extends EndgeModule<EndgeBootContext> {
   public readonly composition = new EndgeComposition()
   public readonly simulation = new EndgeSimulation()
   public readonly modules = new RuntimeModules()
+  // Opt-in SFC render inspection для renderers без явно переданной session.
+  public readonly renderInspection = new SFCRenderInspectionAttachment()
   public readonly operations = new EndgeOperations_Module()
   public readonly scopes = new EndgeRuntimeScopes_Module(() => {
     if (this._inited) {

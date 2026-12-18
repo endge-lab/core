@@ -37,6 +37,19 @@ export interface SFCRenderInspectionNode extends SFCRenderInspectionNodeInput {
   updatedAt: number
 }
 
+// Идентифицирующие поля узла без ограниченной проекции значений.
+export interface SFCRenderInspectionNodeHeader extends Omit<SFCRenderInspectionNodeInput, 'props' | 'componentProps' | 'locals' | 'bindings' | 'meta'> {
+  id: string
+  updatedAt: number
+  // Монотонный номер последней регистрации в lazy session; 0 для eager session.
+  revision: number
+}
+
+export interface SFCRenderInspectionSessionOptions {
+  // eager (по умолчанию) копирует значения при регистрации, lazy — при чтении узла.
+  projection?: 'eager' | 'lazy'
+}
+
 // Иерархическая проекция зарегистрированных SFC instances.
 export interface SFCRenderInspectionTreeNode extends SFCRenderInspectionNode {
   children: SFCRenderInspectionTreeNode[]

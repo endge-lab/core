@@ -8,6 +8,7 @@ import type {
   EndgeArchivePage,
   EndgeDomainCollection,
   EndgeDomainProvider,
+  EndgeDomainProviderOrigin,
   EndgeDomainRepositoryCapabilities,
 } from '@/features/core/modules/domain/types/document/domain-provider.type'
 import type {
@@ -72,6 +73,13 @@ export class EndgeDomainRepository_Module extends EndgeModule<EndgeBootContext> 
 
   public get capabilities(): EndgeDomainRepositoryCapabilities {
     return { ...this._capabilities }
+  }
+
+  /**
+   * Публичное происхождение активного domain provider, если provider его объявил.
+   */
+  public get origin(): EndgeDomainProviderOrigin | null {
+    return this._domainProvider?.origin ?? null
   }
 
   public get domainETag(): string | null {
