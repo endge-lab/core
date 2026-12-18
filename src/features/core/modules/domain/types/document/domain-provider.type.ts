@@ -141,10 +141,19 @@ export interface EndgeFacetReorderResult {
 }
 
 // Транспортно-независимый источник полного workspace snapshot.
+// Публичное происхождение domain source для локальных диагностических инструментов; без credentials.
+export interface EndgeDomainProviderOrigin {
+  readonly kind: 'service-backend'
+  readonly backendURL: string
+  readonly workspaceIdentity: string
+}
+
 export interface EndgeDomainProvider {
   readonly id: string
   readonly capabilities: EndgeDomainProviderCapabilities
   readonly etag: string | null
+  // Необязательное происхождение источника; отсутствует у произвольных providers.
+  readonly origin?: EndgeDomainProviderOrigin
 
   loadWorkspace: (request: EndgeDomainLoadRequest) => Promise<EndgeLiveDomainSnapshot>
   createDocument: (request: EndgeDocumentMutationRequest) => Promise<EndgeDocumentMutationResult>

@@ -78,6 +78,11 @@ function createReadOnlyProvider(
   return {
     id: 'service-backend',
     capabilities: { snapshot: true, mutations: false, softDelete: false, restore: false },
+    origin: Object.freeze({
+      kind: 'service-backend',
+      backendURL: source.backendURL.replace(/\/+$/, ''),
+      workspaceIdentity: source.workspaceIdentity,
+    }),
     get etag() {
       return etag
     },
