@@ -1,16 +1,34 @@
 import type { ProgramDiagnostic, QueryProgramOutput } from '@/features/core/modules/program/domain/types/program.types'
 import type { DataViewRef } from '@/features/core/modules/source/domain/types/data-view-source.types'
 import type { ResponseOutputTransform } from '@/features/core/modules/source/domain/types/response-output.types'
-import type { VocabMockReference, VocabPayloadProvider, VocabSourceCompileResult, VocabSourceDocument } from '@/features/core/modules/source/domain/types/vocab-source.types'
+import type {
+  VocabCacheConfig,
+  VocabItemsOutputForm,
+  VocabMockReference,
+  VocabPayloadProvider,
+  VocabProvider,
+  VocabProviderBaseUrl,
+  VocabRestProvider,
+  VocabSourceCompileResult,
+  VocabSourceDocument,
+} from '@/features/core/modules/source/domain/types/vocab-source.types'
 
 import { parse as parseTS } from '@babel/parser'
 import * as t from '@babel/types'
 
-import { isContextSwitchCall } from '@/features/core/modules/source/services/compilers/source-expression-compile'
+import { isContextSwitchCall, validateSourcePath } from '@/features/core/modules/source/services/compilers/source-expression-compile'
 import { compileProgramMetadataProperty } from '@/features/core/modules/source/services/compilers/source-metadata-compile'
 import { readSourceModelReference, toDataViewRef } from '@/features/core/modules/source/services/compilers/source-model-reference-compile'
 
 type Diagnostic = Omit<ProgramDiagnostic, 'entityRef'>
+
+// Поля REST provider первой версии: те же имена и смысл, что у request REST Query.
+const REST_PROVIDER_FIELDS = new Set(['endpoint', 'path', 'method', 'auth'])
+// Поля REST Query, которые Vocab REST v1 намеренно не принимает: снимок читается одним GET без тела.
+const REST_QUERY_ONLY_FIELDS = new Set(['headers', 'body', 'timeoutMs', 'formUrlencoded', 'document', 'variables', 'operationName'])
+const PAYLOAD_PROVIDER_FIELDS = new Set(['baseUrl', 'collection', 'auth'])
+const AUTH_FIELDS = new Set(['mode', 'profile'])
+const CACHE_FIELDS = new Set(['storage'])
 
 export function compileVocabSource(source: string): VocabSourceCompileResult {
   const diagnostics: Diagnostic[] = []
@@ -26,8 +44,10 @@ export function compileVocabSource(source: string): VocabSourceCompileResult {
 
     const providerNode = propertyValue(definition, 'provider')
     const mockNode = propertyValue(definition, 'mock')
+    const cacheNode = propertyValue(definition, 'cache')
     const outputsNode = propertyValue(definition, 'outputs')
     const provider = providerNode ? readProvider(providerNode, diagnostics) : null
+    const cache = cacheNode ? readCache(cacheNode, provider, diagnostics) : null
     const mock = mockNode ? readMock(mockNode, diagnostics) : null
     const outputs = outputsNode && t.isObjectExpression(unwrap(outputsNode))
       ? readOutputs(unwrap(outputsNode) as t.ObjectExpression, source, diagnostics)
@@ -39,7 +59,7 @@ export function compileVocabSource(source: string): VocabSourceCompileResult {
       diagnostics.push(diagnostic('error', 'vocab-source-items-required', 'Vocab должен объявлять outputs.items.', 'outputs.items', outputsNode ?? undefined))
     }
 
-    const document: VocabSourceDocument = { sourceVersion: 1, provider, mock, outputs }
+    const document: VocabSourceDocument = { sourceVersion: 1, provider, cache, mock, outputs }
     const hasErrors = diagnostics.some(item => item.severity === 'error')
     return {
       ast,
@@ -55,6 +75,20 @@ export function compileVocabSource(source: string): VocabSourceCompileResult {
   }
 }
 
+/**
+ * Проецирует outputs.items в простое поле формы, если оно читает response(path?) напрямую.
+ */
+export function readVocabItemsOutputForm(document: Pick<VocabSourceDocument, 'outputs'> | null | undefined): VocabItemsOutputForm {
+  const items = document?.outputs.find(output => output.key === 'items')
+  if (!items) {
+    return { kind: 'missing' }
+  }
+  if (items.source.type !== 'response' || items.source.expression) {
+    return { kind: 'complex' }
+  }
+  return { kind: 'simple', path: items.source.path ?? null, transforms: items.transforms?.length ?? 0 }
+}
+
 function findDefineCall(ast: t.File): t.CallExpression | null {
   for (const statement of ast.program.body) {
     if (!t.isExpressionStatement(statement)) {
@@ -68,32 +102,73 @@ function findDefineCall(ast: t.File): t.CallExpression | null {
   return null
 }
 
-function readProvider(node: t.Expression, diagnostics: Diagnostic[]): VocabPayloadProvider | null {
+function readProvider(node: t.Expression, diagnostics: Diagnostic[]): VocabProvider | null {
   const value = unwrap(node)
-  if (!t.isCallExpression(value) || !t.isIdentifier(value.callee, { name: 'payload' })) {
-    diagnostics.push(diagnostic('error', 'vocab-source-provider-unsupported', 'provider v1 поддерживает только payload({...}).', 'provider', value))
+  const kind = t.isCallExpression(value) && t.isIdentifier(value.callee) ? value.callee.name : ''
+  if (!t.isCallExpression(value) || (kind !== 'payload' && kind !== 'rest')) {
+    diagnostics.push(diagnostic('error', 'vocab-source-provider-unsupported', 'provider поддерживает payload({...}) или rest({...}).', 'provider', value))
     return null
   }
   const raw = value.arguments[0]
   const definition = raw && t.isExpression(raw) ? unwrap(raw) : null
   if (!t.isObjectExpression(definition)) {
-    diagnostics.push(diagnostic('error', 'vocab-source-provider-shape', 'payload(...) требует объект настроек.', 'provider', value))
+    diagnostics.push(diagnostic('error', 'vocab-source-provider-shape', `${kind}(...) требует объект настроек.`, 'provider', value))
     return null
   }
+  return kind === 'rest'
+    ? readRestProvider(definition, diagnostics)
+    : readPayloadProvider(definition, diagnostics)
+}
 
+function readPayloadProvider(definition: t.ObjectExpression, diagnostics: Diagnostic[]): VocabPayloadProvider {
+  // Для существующих Payload-документов неизвестное поле остаётся предупреждением.
+  rejectUnknownFields(definition, PAYLOAD_PROVIDER_FIELDS, diagnostics, 'provider', 'payload', 'warning')
   const baseUrlNode = propertyValue(definition, 'baseUrl')
   const collectionNode = propertyValue(definition, 'collection')
-  const baseUrl = readBaseUrl(baseUrlNode, diagnostics)
+  const baseUrl = readProviderUrl(baseUrlNode, diagnostics, 'payload.baseUrl', 'provider.baseUrl', 'vocab-source-provider-base-url')
   const collection = staticString(collectionNode)
   if (!collection) {
     diagnostics.push(diagnostic('error', 'vocab-source-provider-collection', 'payload.collection должен быть непустой строкой.', 'provider.collection', collectionNode ?? definition))
   }
-  const authNode = propertyValue(definition, 'auth')
-  const auth = readAuth(authNode, diagnostics)
+  const auth = readAuth(propertyValue(definition, 'auth'), diagnostics, 'payload', false)
   return { kind: 'payload', baseUrl, collection, auth }
 }
 
-function readBaseUrl(node: t.Expression | null, diagnostics: Diagnostic[]): VocabPayloadProvider['baseUrl'] {
+function readRestProvider(definition: t.ObjectExpression, diagnostics: Diagnostic[]): VocabRestProvider {
+  rejectUnknownFields(definition, REST_PROVIDER_FIELDS, diagnostics, 'provider', 'rest', 'error')
+  const endpoint = readProviderUrl(propertyValue(definition, 'endpoint'), diagnostics, 'rest.endpoint', 'provider.endpoint', 'vocab-source-provider-endpoint')
+  const pathNode = propertyValue(definition, 'path')
+  let path = ''
+  if (pathNode) {
+    const value = unwrap(pathNode)
+    if (t.isStringLiteral(value)) {
+      path = value.value.trim()
+    }
+    else {
+      diagnostics.push(diagnostic('error', 'vocab-source-provider-path', 'rest.path должен быть строкой.', 'provider.path', value))
+    }
+  }
+  const methodNode = propertyValue(definition, 'method')
+  if (methodNode) {
+    const value = unwrap(methodNode)
+    if (!t.isStringLiteral(value)) {
+      diagnostics.push(diagnostic('error', 'vocab-source-provider-method', 'rest.method должен быть строкой "GET".', 'provider.method', value))
+    }
+    else if (value.value.trim().toUpperCase() !== 'GET') {
+      diagnostics.push(diagnostic('error', 'vocab-source-provider-method', `rest.method "${value.value}" не поддерживается: Vocab читает полный снимок только через GET.`, 'provider.method', value))
+    }
+  }
+  const auth = readAuth(propertyValue(definition, 'auth'), diagnostics, 'rest', true)
+  return { kind: 'rest', endpoint, path, method: 'GET', auth }
+}
+
+function readProviderUrl(
+  node: t.Expression | null,
+  diagnostics: Diagnostic[],
+  label: string,
+  sourcePath: string,
+  code: string,
+): VocabProviderBaseUrl {
   const direct = staticString(node)
   if (direct !== '') {
     return direct
@@ -105,18 +180,62 @@ function readBaseUrl(node: t.Expression | null, diagnostics: Diagnostic[]): Voca
       return { kind: 'env', name }
     }
   }
-  diagnostics.push(diagnostic('error', 'vocab-source-provider-base-url', 'payload.baseUrl должен быть строкой или env("NAME").', 'provider.baseUrl', node ?? undefined))
+  diagnostics.push(diagnostic('error', code, `${label} должен быть непустой строкой или env("NAME").`, sourcePath, node ?? undefined))
   return ''
 }
 
-function readAuth(node: t.Expression | null, diagnostics: Diagnostic[]): VocabPayloadProvider['auth'] {
+function readCache(node: t.Expression, provider: VocabProvider | null, diagnostics: Diagnostic[]): VocabCacheConfig | null {
+  const value = unwrap(node)
+  if (!t.isObjectExpression(value)) {
+    diagnostics.push(diagnostic('error', 'vocab-source-cache-shape', 'cache должен быть объектом { storage: \'indexeddb\' }.', 'cache', value))
+    return null
+  }
+  rejectUnknownFields(value, CACHE_FIELDS, diagnostics, 'cache', 'cache', 'error')
+  const storageNode = propertyValue(value, 'storage')
+  const storage = staticString(storageNode)
+  if (storage !== 'indexeddb') {
+    diagnostics.push(diagnostic('error', 'vocab-source-cache-storage', `cache.storage "${storage}" не поддерживается; доступно значение "indexeddb".`, 'cache.storage', storageNode ?? value))
+    return null
+  }
+  if (provider?.kind !== 'rest') {
+    diagnostics.push(diagnostic('error', 'vocab-source-cache-provider', 'cache.storage поддерживается только для rest({...}): Payload загружается постранично без общего снимка.', 'cache', value))
+    return null
+  }
+  return { storage }
+}
+
+// Неизвестное поле не игнорируется молча: опечатка в REST provider меняет запрос.
+function rejectUnknownFields(
+  node: t.ObjectExpression,
+  allowed: ReadonlySet<string>,
+  diagnostics: Diagnostic[],
+  sourcePath: string,
+  label: string,
+  severity: ProgramDiagnostic['severity'],
+): void {
+  for (const property of node.properties) {
+    const name = t.isObjectProperty(property) && !property.computed ? propertyName(property.key) : null
+    if (name && allowed.has(name)) {
+      continue
+    }
+    const message = name && label === 'rest' && REST_QUERY_ONLY_FIELDS.has(name)
+      ? `rest.${name} не поддерживается Vocab REST provider: снимок читается одним GET.`
+      : `${label}: неизвестное поле "${name ?? '?'}".`
+    diagnostics.push(diagnostic(severity, `vocab-source-${label === 'cache' ? 'cache' : 'provider'}-unknown-field`, message, name ? `${sourcePath}.${name}` : sourcePath, property))
+  }
+}
+
+function readAuth(node: t.Expression | null, diagnostics: Diagnostic[], label: string, strict: boolean): VocabProvider['auth'] {
   if (!node) {
     return { mode: 'inherit' }
   }
   const value = unwrap(node)
   if (!t.isObjectExpression(value)) {
-    diagnostics.push(diagnostic('error', 'vocab-source-provider-auth', 'payload.auth должен быть объектом.', 'provider.auth', value))
+    diagnostics.push(diagnostic('error', 'vocab-source-provider-auth', `${label}.auth должен быть объектом.`, 'provider.auth', value))
     return { mode: 'inherit' }
+  }
+  if (strict) {
+    rejectUnknownFields(value, AUTH_FIELDS, diagnostics, 'provider.auth', 'auth', 'error')
   }
   const mode = staticString(propertyValue(value, 'mode')) || 'inherit'
   if (mode === 'none' || mode === 'inherit') {
@@ -199,7 +318,13 @@ function readOutput(key: string, node: t.Expression, source: string, diagnostics
       else if (t.isCallExpression(raw) && t.isIdentifier(raw.callee, { name: 'response' }) && raw.arguments.length === 0) {
         outputSource = { type: 'response', path: null }
       }
-      else { diagnostics.push(diagnostic('error', 'vocab-source-output-from', '.from(...) поддерживает response() или ключ предыдущего output.', `outputs.${key}.from`, raw && t.isNode(raw) ? raw : node)) }
+      else if (t.isCallExpression(raw) && t.isIdentifier(raw.callee, { name: 'response' }) && raw.arguments.length === 1 && t.isStringLiteral(raw.arguments[0])) {
+        const path = raw.arguments[0].value.trim()
+        if (!path || validateSourcePath(path, diagnostics, `outputs.${key}.from`, raw.arguments[0])) {
+          outputSource = { type: 'response', path: path || null }
+        }
+      }
+      else { diagnostics.push(diagnostic('error', 'vocab-source-output-from', '.from(...) поддерживает response(path?) со строковым путём или ключ предыдущего output.', `outputs.${key}.from`, raw && t.isNode(raw) ? raw : node)) }
       continue
     }
     if (call.name === 'dataView') {

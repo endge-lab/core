@@ -1,5 +1,6 @@
 import type { QueryProgramPayload } from '@/features/core/modules/program/domain/types/program.types'
 import type { GraphQLResponseError } from '@/features/core/modules/runtime/domain/graphql-query-error'
+import type { QueryCacheOutcome, QueryCachePolicy } from '@/features/core/modules/runtime/domain/query-cache.types'
 
 // Итоговый HTTP-запрос Query после вычисления props, переменных окружения и auth.
 // Значения передаются как есть: потребитель, показывающий запрос, сам скрывает секреты.
@@ -33,6 +34,8 @@ export interface QueryExecutionObserver {
   onRequest?: (request: QueryExecutionRequest) => void
   // Вызывается при получении HTTP-ответа, в том числе с кодом ошибки.
   onResponse?: (response: QueryExecutionResponse) => void
+  // Итог обращения к кэшу ответа при политике cache: например 304 → not-modified (outputs из снимка).
+  onCache?: (outcome: QueryCacheOutcome) => void
 }
 
 // Runtime context одного выполнения compiled query artifact.
@@ -49,4 +52,7 @@ export interface QueryExecutionContext extends QueryExecutionObserver {
   // Получает полные GraphQL errors принятого ответа: пустой массив без errors,
   // непустой только при errorPolicy 'all'. REST и mock не вызывают callback.
   onGraphQLErrors?: (errors: readonly GraphQLResponseError[]) => void
+
+  // Политика кэша HTTP-ответа этого запуска; применима только к REST GET. Mock её не использует.
+  cache?: QueryCachePolicy
 }

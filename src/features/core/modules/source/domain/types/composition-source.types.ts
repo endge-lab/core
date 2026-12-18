@@ -6,6 +6,7 @@ import type { EndgeMockReference } from '@/features/core/modules/mock/domain/typ
 import type { ProgramMetadataMap } from '@/features/core/modules/program/domain/types/program-metadata.types'
 import type { ProgramDiagnostic } from '@/features/core/modules/program/domain/types/program.types'
 import type { ControllerDependencyBindings } from '@/features/core/modules/runtime/domain/controllers/controller.types'
+import type { QueryCachePolicy } from '@/features/core/modules/runtime/domain/query-cache.types'
 import type { RuntimeHost } from '@/features/core/modules/runtime/domain/runtime-host.types'
 import type { RuntimeScopeHandle } from '@/features/core/modules/runtime/domain/runtime-scope.types'
 import type { VocabLoadPolicy } from '@/features/core/modules/runtime/domain/vocab-cache.types'
@@ -193,6 +194,9 @@ export interface CompositionRuntimeDescriptor {
   // Локальный data alias child -> data alias owner Composition.
   dataBindings?: Record<string, string>
   storeTo: CompositionStorePublication[]
+  // `.cache({...})` Query-ноды: политика кэша HTTP-ответа REST GET для запусков этого экземпляра.
+  // Публикацию outputs в Store по-прежнему выполняет `.storeTo(...)` Composition.
+  cache?: QueryCachePolicy
   // Псевдонимы данных Store, получающие нормализованные события Stream.
   dispatchTo?: string[]
   // Необязательная политика пакетной обработки событий, принадлежащая Composition.

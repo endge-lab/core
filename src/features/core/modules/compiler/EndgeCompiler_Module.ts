@@ -3215,6 +3215,7 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
         const outputNames = new Set(artifact.payload.outputs.map(output => output.key))
         const contracts = selected ? new Map(artifact.payload.outputs.map(output => [output.key, output.contract])) : undefined
         validateStoreTo(runtime, outputNames, 'Query', contracts)
+        diagnostics.push(...queryCacheDiagnostics(runtime, artifact.payload))
       }
       else if (runtime.kind === 'stream') {
         const model = Endge.domain.getStream(runtime.identity)
@@ -4386,4 +4387,69 @@ function withoutDataViewVariants<T extends DataViewRef>(ref: T): T {
   }
   const { contextVariants: _variants, ...rest } = ref
   return rest as T
+}
+
+/**
+ * Совместимость `.cache(...)` Query-ноды с compiled Query: только REST GET.
+ * Вычисляемый метод проверяется runtime до обращения к кэшу.
+ */
+function queryCacheDiagnostics(
+  runtime: CompositionProgramPayload['runtimes'][number],
+  payload: QueryProgramPayload,
+): Array<Omit<ProgramDiagnostic, 'entityRef'>> {
+  if (!runtime.cache) {
+    return []
+  }
+  const sourcePath = `runtimes.${runtime.path}.cache`
+  if (payload.type !== 'query-rest') {
+    return [{
+      severity: 'error',
+      code: 'composition-cache-query-kind',
+      message: `.cache(...) поддерживается только REST Query; "${runtime.identity}" имеет тип "${payload.type}".`,
+      sourcePath,
+      ...runtime.sourceLocations?.runtime,
+    }]
+  }
+  const method = readStaticQueryMethod(payload.method)
+  if (method === null) {
+    return [{
+      severity: 'info',
+      code: 'composition-cache-query-method-dynamic',
+      message: `Метод Query "${runtime.identity}" вычисляется; .cache(...) применяется только если фактический метод — GET (проверяется при запуске).`,
+      sourcePath,
+    }]
+  }
+  if (method !== 'GET') {
+    return [{
+      severity: 'error',
+      code: 'composition-cache-query-method',
+      message: `.cache(...) поддерживается только для GET; Query "${runtime.identity}" использует ${method}.`,
+      sourcePath,
+      ...runtime.sourceLocations?.runtime,
+    }]
+  }
+  if (payload.mockDataEnabled) {
+    return [{
+      severity: 'info',
+      code: 'composition-cache-query-mock',
+      message: `Query "${runtime.identity}" использует Mock: ответ Mock не кэшируется.`,
+      sourcePath,
+    }]
+  }
+  return []
+}
+
+// Статический метод REST Query: строка или literal IR; null — метод вычисляется выражением.
+function readStaticQueryMethod(value: QueryProgramPayload['method']): string | null {
+  if (value === undefined || value === null) {
+    return 'POST'
+  }
+  if (typeof value === 'string') {
+    return value.toUpperCase()
+  }
+  if (typeof value === 'object' && (value as { type?: unknown }).type === 'literal') {
+    const literal = (value as { value?: unknown }).value
+    return literal === undefined || literal === null ? 'POST' : String(literal).toUpperCase()
+  }
+  return null
 }
