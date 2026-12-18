@@ -32,6 +32,7 @@ import { normalizeComponentSFCInteractionTriggers } from '@/features/core/module
 
 import { isEndgeSFCRendererTag } from '@/features/core/modules/domain/types/component/sfc/renderer-tags'
 import { normalizePageCacheOptions } from '@/features/core/modules/runtime/domain/controllers/page-cache.types'
+import { normalizeQueryCachePolicy, QueryCachePolicyError } from '@/features/core/modules/runtime/domain/query-cache.types'
 import { DEFAULT_VOCAB_LOAD_POLICY } from '@/features/core/modules/runtime/domain/vocab-cache.types'
 import { ADAPTER_RENDERER_SELECTION, isModuleReference, parseModuleRendererSelection } from '@/features/core/modules/runtime/module/module-reference'
 import {
@@ -1257,6 +1258,13 @@ function readRuntime(
       descriptor.storeTo.push({ data: resolvedDataName, fields })
       continue
     }
+    if (modifier.name === 'cache') {
+      const cache = readQueryCachePolicy(modifier.call, kind, descriptor.cache, diagnostics, `runtimes.${name}.cache`)
+      if (cache) {
+        descriptor.cache = cache
+      }
+      continue
+    }
     if (modifier.name === 'dispatchTo') {
       if (kind !== 'stream' && kind !== 'component') {
         diagnostics.push(diagnostic('error', 'composition-dispatch-to-runtime-kind', '.dispatchTo(...) поддерживается Stream и Component runtime.', `runtimes.${name}.dispatchTo`, modifier.call))
@@ -1314,6 +1322,52 @@ function readRuntime(
     ))
   }
   return descriptor
+}
+
+// .cache({ storage, strategy }) — opt-in политика кэша HTTP-ответа для этой Query-ноды.
+// Совместимость с видом Query (REST GET) проверяется при линковке с artifact Query.
+function readQueryCachePolicy(
+  call: t.CallExpression,
+  kind: CompositionRuntimeKind,
+  previous: CompositionRuntimeDescriptor['cache'],
+  diagnostics: DiagnosticDraft[],
+  sourcePath: string,
+): CompositionRuntimeDescriptor['cache'] {
+  if (kind !== 'query') {
+    diagnostics.push(diagnostic('error', 'composition-cache-runtime-kind', '.cache(...) поддерживается только Query runtime.', sourcePath, call))
+    return undefined
+  }
+  if (previous) {
+    diagnostics.push(diagnostic('error', 'composition-cache-repeated', '.cache(...) указан повторно; оставьте одну политику кэша.', sourcePath, call))
+    return undefined
+  }
+  const argument = call.arguments[0]
+  const node = argument && t.isExpression(argument) ? unwrapExpression(argument) : null
+  if (call.arguments.length !== 1 || !node || !t.isObjectExpression(node)) {
+    diagnostics.push(diagnostic('error', 'composition-cache-shape', '.cache(...) принимает один object literal { storage, strategy }.', sourcePath, call))
+    return undefined
+  }
+  const value = staticValue(node)
+  if (!value.ok) {
+    diagnostics.push(diagnostic('error', 'composition-cache-static', 'Политика .cache(...) должна содержать только статические значения.', sourcePath, node))
+    return undefined
+  }
+  try {
+    return normalizeQueryCachePolicy(value.value)
+  }
+  catch (error) {
+    const code = error instanceof QueryCachePolicyError ? error.code : 'shape'
+    const field = error instanceof QueryCachePolicyError ? error.field : undefined
+    const target = field ? node.properties.find(property => t.isObjectProperty(property) && propertyName(property.key) === field) ?? node : node
+    diagnostics.push(diagnostic(
+      'error',
+      `composition-cache-${code}`,
+      error instanceof Error ? error.message : 'Некорректная политика .cache(...).',
+      field ? `${sourcePath}.${field}` : sourcePath,
+      target,
+    ))
+    return undefined
+  }
 }
 
 // Состояние условий сборки enabledWhen одной компиляции Composition.

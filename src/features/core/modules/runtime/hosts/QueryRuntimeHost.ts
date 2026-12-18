@@ -3,6 +3,7 @@ import type { RFilter } from '@/features/core/modules/domain/entities/RFilter'
 import type { RQuery } from '@/features/core/modules/domain/entities/RQuery'
 import type { ProgramArtifact, QueryProgramPayload } from '@/features/core/modules/program/domain/types/program.types'
 import type { GraphQLResponseError } from '@/features/core/modules/runtime/domain/graphql-query-error'
+import type { QueryCachePolicy } from '@/features/core/modules/runtime/domain/query-cache.types'
 import type { QueryExecutionObserver } from '@/features/core/modules/runtime/domain/query-execution.types'
 import type {
   RuntimeArtifactReader,
@@ -18,6 +19,7 @@ import type { FilterProgramPayload } from '@/features/core/modules/source/domain
 import { collectionByKey, filterByKey, full, Raph, RaphNode } from '@raphy-js/raph'
 import { Endge } from '@/features/core/kernel/endge'
 import { RFilter as FilterModel } from '@/features/core/modules/domain/entities/RFilter'
+import { normalizeQueryCachePolicy } from '@/features/core/modules/runtime/domain/query-cache.types'
 import { runResponseOutputTransforms } from '@/features/core/modules/runtime/execution/endge-response-output'
 import { RuntimeHostBase } from '@/features/core/modules/runtime/RuntimeHostBase'
 import { findSimulationRuntime } from '@/features/core/modules/runtime/services/simulation/find-simulation-runtime'
@@ -51,6 +53,8 @@ export class QueryRuntimeHost extends RuntimeHostBase<'query', RuntimeHostContex
   private _derivedErrorActive = false
   private _contextOff: (() => void) | null = null
   private _isMockEnabled = false
+  // Политика кэша HTTP-ответа, выбранная местом запуска (Composition `.cache(...)`).
+  private _cachePolicy: QueryCachePolicy | undefined
 
   public constructor(input: {
     id: string
@@ -109,6 +113,7 @@ export class QueryRuntimeHost extends RuntimeHostBase<'query', RuntimeHostContex
       })
       host.addRaphNode(node)
       host.addResource({ id: `node:${node.id}`, kind: 'raph-node', title: node.id })
+      host._cachePolicy = input.meta?.queryCache ? normalizeQueryCachePolicy(input.meta.queryCache) : undefined
       host._props = host._literalDefaults(artifact.payload)
       host._applyProps(host._props, true)
       host._applyProps(input.meta?.props ?? {}, true)
@@ -241,7 +246,7 @@ export class QueryRuntimeHost extends RuntimeHostBase<'query', RuntimeHostContex
 
   public async run(
     propsPatch?: Record<string, unknown>,
-    options: { observer?: QueryExecutionObserver, signal?: AbortSignal } = {},
+    options: { observer?: QueryExecutionObserver, signal?: AbortSignal, cache?: QueryCachePolicy } = {},
   ): Promise<Record<string, unknown>> {
     if (options.signal?.aborted) {
       throw new DOMException('Query cancelled.', 'AbortError')
@@ -290,6 +295,8 @@ export class QueryRuntimeHost extends RuntimeHostBase<'query', RuntimeHostContex
               graphQLErrors = errors
             },
             observer: options.observer,
+            // Simulation и Mock выше идут без live-кэша; политика запуска важнее политики ноды.
+            cache: options.cache ?? this._cachePolicy,
           })
       if (sequence !== this._runSequence || abort.signal.aborted) {
         throw new DOMException('Query execution was superseded.', 'AbortError')

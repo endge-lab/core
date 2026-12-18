@@ -1,15 +1,22 @@
-import type { ProgramArtifact, QueryProgramOutput } from '@/features/core/modules/program/domain/types/program.types'
+import type { AuthResolvedSession } from '@/features/core/modules/auth/domain/types/auth-profile.types'
 
+import type { ProgramArtifact, QueryProgramOutput } from '@/features/core/modules/program/domain/types/program.types'
 import type {
   VocabCacheOperationResult,
   VocabLoadPolicy,
+  VocabLoadStrategy,
+  VocabNetworkMode,
   VocabReference,
 } from '@/features/core/modules/runtime/domain/vocab-cache.types'
-import type { VocabMockReference, VocabPayloadProvider, VocabProgramPayload } from '@/features/core/modules/source/domain/types/vocab-source.types'
+import type { VocabSnapshotRecord, VocabSnapshotStorageFactory } from '@/features/core/modules/runtime/services/vocab/VocabSnapshotStore'
+import type { VocabCacheConfig, VocabMockReference, VocabProgramPayload, VocabProvider } from '@/features/core/modules/source/domain/types/vocab-source.types'
 import { Raph } from '@raphy-js/raph'
 import { Endge } from '@/features/core/kernel/endge'
-import { DEFAULT_VOCAB_LOAD_POLICY } from '@/features/core/modules/runtime/domain/vocab-cache.types'
+import { DEFAULT_VOCAB_LOAD_POLICY, VocabHttpError } from '@/features/core/modules/runtime/domain/vocab-cache.types'
 import { runResponseOutputTransforms } from '@/features/core/modules/runtime/execution/endge-response-output'
+import { pageCacheDigest, pageCacheJson } from '@/features/core/modules/runtime/services/controllers/cache/PageCacheService'
+import { VocabSnapshotStore } from '@/features/core/modules/runtime/services/vocab/VocabSnapshotStore'
+import { readValuePath } from '@/features/core/modules/source/services/value-path'
 import { EndgeModule } from '@/features/federation/EndgeModule'
 
 interface VocabRuntimeConfig {
@@ -19,7 +26,8 @@ interface VocabRuntimeConfig {
   slug: string
   authMode: 'inherit' | 'profile' | 'none'
   authProfileIdentity?: string | null
-  provider: VocabPayloadProvider | null
+  provider: VocabProvider | null
+  cache: VocabCacheConfig | null
   mock: VocabMockReference | null
   outputs: QueryProgramOutput[]
   artifact: ProgramArtifact<VocabProgramPayload> | null
@@ -41,17 +49,29 @@ function selectDotPath(source: unknown, path: string): unknown | typeof MISSING_
   return current
 }
 
+// response(path?) использует тот же reader путей, что REST Query.
 function selectPath(source: unknown, path: string | null): unknown {
-  if (!path) {
-    return source
-  }
-  const selected = selectDotPath(source, path)
-  return selected === MISSING_PATH ? undefined : selected
+  return path ? readValuePath(source, path) : source
 }
 
 export interface VocabAcquireOptions {
   dataMode?: 'live' | 'mock'
   signal?: AbortSignal
+}
+
+export interface VocabLoadOptions {
+  throwOnError?: boolean
+  dataMode?: 'live' | 'mock'
+  // Режим сетевого обращения REST provider; Payload и Mock его не используют.
+  network?: VocabNetworkMode
+}
+
+// Параметры политики, которые REST-загрузчик получает от acquire.
+interface VocabRestPolicy {
+  network: VocabNetworkMode
+  strategy: VocabLoadStrategy
+  maxAgeMs: number | null
+  onError: VocabLoadPolicy['onError']
 }
 /**
  * Модуль загрузки и чтения external vocabs в Raph cache.
@@ -67,6 +87,10 @@ export class EndgeVocabs_Module extends EndgeModule {
   private readonly _cacheVersions = new Map<string, number>()
   private readonly _loadVersions = new Map<string, symbol>()
   private readonly _ownedCachePaths = new Set<string>()
+  // Снимки REST: память runtime и необязательный IndexedDB.
+  private readonly _snapshots = new VocabSnapshotStore()
+  // identity -> `scopeKey|etag` значения, уже опубликованного в Raph.
+  private readonly _publishedSnapshots = new Map<string, string>()
   private _abortController = new AbortController()
   private _loadingRequests: number = 0
   public loading: boolean = false
@@ -84,6 +108,8 @@ export class EndgeVocabs_Module extends EndgeModule {
     this._loadedIdentities.clear()
     this._byIdCache = {}
     this._index = {}
+    this._publishedSnapshots.clear()
+    this._snapshots.resetMemory()
     for (const path of this._ownedCachePaths) {
       Raph.delete(path)
     }
@@ -91,6 +117,21 @@ export class EndgeVocabs_Module extends EndgeModule {
     this._loadingRequests = 0
     this.loading = false
     this.notify()
+  }
+
+  /**
+   * Заменяет постоянное хранилище REST-снимков (host/test port); null оставляет только память.
+   */
+  public useSnapshotStorage(factory: VocabSnapshotStorageFactory): void {
+    this._snapshots.useStorage(factory)
+    this._publishedSnapshots.clear()
+  }
+
+  /**
+   * Дожидается завершения поставленных в очередь операций постоянного кэша снимков.
+   */
+  public flushSnapshots(): Promise<void> {
+    return this._snapshots.flush()
   }
 
   /**
@@ -108,7 +149,8 @@ export class EndgeVocabs_Module extends EndgeModule {
 
     for (const artifact of Endge.program.getArtifacts().filter(item => item.ref.entityType === 'vocab')) {
       const identity = String(artifact.ref.identity ?? '').trim()
-      const slug = String((artifact as ProgramArtifact<VocabProgramPayload>).payload.provider?.collection ?? '').trim()
+      const provider = (artifact as ProgramArtifact<VocabProgramPayload>).payload.provider
+      const slug = provider?.kind === 'payload' ? String(provider.collection ?? '').trim() : ''
       if (!identity || !slug) {
         continue
       }
@@ -134,6 +176,10 @@ export class EndgeVocabs_Module extends EndgeModule {
     const cfg = this._resolveVocabConfigByIdentityOrSlug(ns, ns)
     if (!cfg) {
       console.warn(`Vocab с identity или collectionSlug="${ns}" не найден`)
+      return
+    }
+    if (cfg.provider?.kind === 'rest') {
+      await this.loadVocab(cfg.identity)
       return
     }
 
@@ -244,6 +290,9 @@ export class EndgeVocabs_Module extends EndgeModule {
     if (!cfg) {
       return []
     }
+    if (cfg.provider?.kind === 'rest') {
+      return (await this.loadVocab(cfg.identity)).slice(0, limit)
+    }
 
     const base = this._resolveBaseUrl(cfg.baseApiUrl)
     if (!base) {
@@ -317,6 +366,9 @@ export class EndgeVocabs_Module extends EndgeModule {
     }
 
     this._bumpCacheVersion(cfg.identity)
+    this._publishedSnapshots.delete(cfg.identity)
+    // Явный invalidate делает сохранённые REST-снимки непригодными для повторной загрузки.
+    void this._snapshots.deleteVocab(cfg.identity)
     this._loadedIdentities.delete(cfg.identity)
     for (const mode of ['live', 'mock'] as const) {
       this._loadedAtByIdentity.delete(`${mode}:${cfg.identity}`)
@@ -373,8 +425,14 @@ export class EndgeVocabs_Module extends EndgeModule {
       }
 
       try {
+        const force = hasCache || effectivePolicy.strategy === 'network-first'
         const docs = await waitForVocab(
-          this._loadShared(cfg, hasCache || effectivePolicy.strategy === 'network-first', dataMode),
+          this._loadShared(cfg, force, dataMode, {
+            network: force ? 'revalidate' : 'snapshot',
+            strategy: effectivePolicy.strategy,
+            maxAgeMs: effectivePolicy.maxAgeMs,
+            onError: effectivePolicy.onError,
+          }),
           options.signal,
         )
         return {
@@ -385,6 +443,10 @@ export class EndgeVocabs_Module extends EndgeModule {
       }
       catch (error) {
         if (options.signal?.aborted || (error as Error)?.name === 'AbortError') {
+          throw error
+        }
+        // Отказ доступа не переключает потребителя на прежние защищённые данные.
+        if (error instanceof VocabHttpError && error.isAuthDenied) {
           throw error
         }
         const fallback = this._getCache(cfg, dataMode)
@@ -440,6 +502,10 @@ export class EndgeVocabs_Module extends EndgeModule {
     if (!cfg) {
       return
     }
+    if (cfg.provider?.kind === 'rest') {
+      await this.loadVocab(cfg.identity)
+      return
+    }
     const signal = this._abortController.signal
     const assertCurrent = this._beginCacheWrite(cfg)
     const headers = await this._resolveAuthHeaders(cfg)
@@ -488,6 +554,9 @@ export class EndgeVocabs_Module extends EndgeModule {
       this._setByIdentityCache(cfg.identity, bySlugCached)
       return bySlugCached.slice(0, maxLimit)
     }
+    if (cfg.provider?.kind === 'rest') {
+      return (await this.loadVocab(cfg.identity)).slice(0, maxLimit)
+    }
 
     const signal = this._abortController.signal
     const assertCurrent = this._beginCacheWrite(cfg)
@@ -522,7 +591,15 @@ export class EndgeVocabs_Module extends EndgeModule {
    */
   public async loadVocab(
     idOrIdentity: string | number,
-    options: { throwOnError?: boolean, dataMode?: 'live' | 'mock' } = {},
+    options: VocabLoadOptions = {},
+  ): Promise<any[]> {
+    return await this._loadVocab(idOrIdentity, options, null)
+  }
+
+  private async _loadVocab(
+    idOrIdentity: string | number,
+    options: VocabLoadOptions,
+    restPolicy: VocabRestPolicy | null,
   ): Promise<any[]> {
     const cfg = this._resolveVocabConfigByIdOrIdentity(idOrIdentity)
     if (!cfg) {
@@ -535,6 +612,20 @@ export class EndgeVocabs_Module extends EndgeModule {
     const assertCurrent = this._beginCacheWrite(cfg, options.dataMode)
     this._setLoadingState(true)
     try {
+      if (options.dataMode !== 'mock' && cfg.provider?.kind === 'rest') {
+        return await this._loadRest(cfg, assertCurrent, restPolicy ?? {
+          network: options.network ?? 'revalidate',
+          strategy: 'network-first',
+          maxAgeMs: null,
+          onError: 'fail',
+        })
+      }
+      // Без явного Mock словарь в mock-режиме штатно пуст, независимо от формы ответа provider.
+      if (options.dataMode === 'mock' && !cfg.mock) {
+        this._setCache(cfg, [], 'mock')
+        this._markLoaded(cfg.identity, 'mock')
+        return []
+      }
       const raw = options.dataMode === 'mock'
         ? this._resolveMockValue(cfg)
         : await this.loadRawVocab(cfg.identity, { throwOnError: true })
@@ -578,9 +669,25 @@ export class EndgeVocabs_Module extends EndgeModule {
     }
     if (!cfg.provider) {
       if (options.throwOnError) {
-        throw new Error(`Vocab "${cfg.identity}" не содержит Payload provider.`)
+        throw new Error(`Vocab "${cfg.identity}" не содержит live provider.`)
       }
       return []
+    }
+    if (cfg.provider.kind === 'rest') {
+      try {
+        const { response } = await this._requestRest(cfg, null)
+        if (!response.ok) {
+          throw new VocabHttpError(response.status, response.statusText)
+        }
+        return await response.json()
+      }
+      catch (error) {
+        if (this._abortController.signal.aborted || options.throwOnError) {
+          throw error
+        }
+        console.warn(`[EndgeVocabs.loadRawVocab] ${cfg.identity}: ${error instanceof Error ? error.message : String(error)}`)
+        return []
+      }
     }
     const baseUrl = this._resolveBaseUrl(cfg.baseApiUrl)
     if (!baseUrl) {
@@ -603,7 +710,7 @@ export class EndgeVocabs_Module extends EndgeModule {
         signal.throwIfAborted()
         const response = await fetch(url, { headers, signal })
         if (!response.ok) {
-          throw new Error(`HTTP ${response.status} ${response.statusText}`.trim())
+          throw new VocabHttpError(response.status, response.statusText)
         }
         const json = await response.json()
         signal.throwIfAborted()
@@ -642,6 +749,242 @@ export class EndgeVocabs_Module extends EndgeModule {
       console.warn(`[EndgeVocabs.loadRawVocab] ${cfg.identity}: ${error instanceof Error ? error.message : String(error)}`)
       return []
     }
+  }
+
+  /**
+   * Загружает REST-снимок словаря. Сохранённый ETag уходит в If-None-Match; 304 возвращает
+   * сохранённый массив без повторного pipeline, 200 сначала проходит pipeline и проверку items,
+   * затем заменяет снимок. Ошибка не заменяет последний валидный снимок.
+   */
+  private async _loadRest(cfg: VocabRuntimeConfig, assertCurrent: () => void, policy: VocabRestPolicy): Promise<any[]> {
+    const signal = this._abortController.signal
+    const scope = this._snapshotScope()
+    // Результат запроса прежнего контекста, reset или invalidate не публикуется.
+    const assertScope = (): void => {
+      assertCurrent()
+      if (this._snapshotScope() !== scope) {
+        throw new DOMException('Vocab context changed during load.', 'AbortError')
+      }
+    }
+    const { url, session } = await this._prepareRest(cfg)
+    assertScope()
+    const full = policy.network === 'full'
+    const persistent = !full && cfg.cache?.storage === 'indexeddb'
+    const key = await this._snapshotKey(cfg, url, session, scope)
+    const stored = full ? undefined : await this._snapshots.read(key, persistent)
+    assertScope()
+
+    if (stored && policy.network === 'snapshot') {
+      const fresh = policy.maxAgeMs === null || Date.now() - stored.validatedAt <= policy.maxAgeMs
+      if (fresh || policy.strategy === 'stale-while-revalidate') {
+        const items = this._publishSnapshot(cfg, stored, true)
+        if (!fresh) {
+          this._scheduleRevalidation(cfg, policy, signal)
+        }
+        return items
+      }
+    }
+
+    try {
+      let response = await this._fetchRest(url, session.headers, stored?.etag ?? null)
+      assertScope()
+      if (response.status === 304) {
+        if (stored) {
+          const record: VocabSnapshotRecord = { ...stored, validatedAt: Date.now() }
+          await this._snapshots.write(record, persistent)
+          assertScope()
+          return this._publishSnapshot(cfg, record, true)
+        }
+        // 304 без подходящего снимка: повторяем обычный GET.
+        response = await this._fetchRest(url, session.headers, null)
+        assertScope()
+      }
+      if (!response.ok) {
+        throw new VocabHttpError(response.status, response.statusText, url)
+      }
+      const json = await response.json()
+      assertScope()
+      const items = this._applyOutputs(cfg, json)
+      assertScope()
+      const now = Date.now()
+      const record: VocabSnapshotRecord = {
+        key,
+        vocab: cfg.identity,
+        items,
+        etag: response.headers?.get('ETag') ?? null,
+        validatedAt: now,
+        storedAt: now,
+        version: 1,
+      }
+      if (!full) {
+        await this._snapshots.write(record, persistent)
+        assertScope()
+      }
+      return this._publishSnapshot(cfg, record, false)
+    }
+    catch (error) {
+      if (signal.aborted || (error as Error)?.name === 'AbortError') {
+        throw error
+      }
+      assertScope()
+      if (error instanceof VocabHttpError && error.isAuthDenied) {
+        await this._dropProtectedSnapshot(cfg, key)
+        throw error
+      }
+      // Fallback только по явной политике onError: 'use-cache'.
+      if (!full && policy.onError === 'use-cache' && stored) {
+        console.warn(`[EndgeVocabs] ${cfg.identity}: provider недоступен, используется сохранённый снимок: ${error instanceof Error ? error.message : String(error)}`)
+        return this._publishSnapshot(cfg, stored, true)
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Публикует снимок в Raph. Повторное подтверждение уже активного значения не переписывает cache.
+   */
+  private _publishSnapshot(cfg: VocabRuntimeConfig, record: VocabSnapshotRecord, reuse: boolean): any[] {
+    const marker = `${record.key}|${record.etag ?? ''}`
+    const current = this._getCache(cfg)
+    const active = reuse && record.etag !== null && this._publishedSnapshots.get(cfg.identity) === marker && Array.isArray(current)
+    if (!active) {
+      this._setCache(cfg, record.items as any[])
+      this._publishedSnapshots.set(cfg.identity, marker)
+    }
+    // Свежесть в памяти отсчитывается от подтверждения сервером, а не от гидратации.
+    this._loadedAtByIdentity.set(`live:${cfg.identity}`, record.validatedAt)
+    return active ? current as any[] : record.items as any[]
+  }
+
+  private _scheduleRevalidation(cfg: VocabRuntimeConfig, policy: VocabRestPolicy, signal: AbortSignal): void {
+    setTimeout(() => {
+      if (signal.aborted) {
+        return
+      }
+      void this._loadShared(cfg, true, 'live', { ...policy, network: 'revalidate' }).catch((error: unknown) => {
+        if ((error as Error)?.name !== 'AbortError') {
+          console.warn(`[EndgeVocabs] background revalidate ${cfg.identity}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      })
+    }, 0)
+  }
+
+  // 401/403: снимок этого scope и опубликованное значение больше не показываются.
+  private async _dropProtectedSnapshot(cfg: VocabRuntimeConfig, key: string): Promise<void> {
+    this._publishedSnapshots.delete(cfg.identity)
+    this._loadedAtByIdentity.delete(`live:${cfg.identity}`)
+    delete this._byIdCache[cfg.identity]
+    Raph.delete(this.getPath(cfg.identity))
+    Raph.delete(`vocabsByIdentity.${cfg.identity}`)
+    await this._snapshots.deleteKey(key)
+  }
+
+  private async _requestRest(cfg: VocabRuntimeConfig, etag: string | null): Promise<{ url: string, response: Response }> {
+    const { url, session } = await this._prepareRest(cfg)
+    this._abortController.signal.throwIfAborted()
+    return { url, response: await this._fetchRest(url, session.headers, etag) }
+  }
+
+  // Endpoint и path разрешаются как в REST Query: env('NAME') -> переменная workspace.
+  private async _prepareRest(cfg: VocabRuntimeConfig): Promise<{ url: string, session: AuthResolvedSession }> {
+    const provider = cfg.provider?.kind === 'rest' ? cfg.provider : null
+    const base = this._resolveBaseUrl(cfg.baseApiUrl)
+    if (!provider || !base) {
+      throw new Error(`Vocab "${cfg.identity}": rest.endpoint не разрешён в URL.`)
+    }
+    const path = this._resolveBaseUrl(provider.path)
+    const url = !path
+      ? base
+      : /^(?:https?:)?\/\//i.test(path)
+        ? path
+        : `${base.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`
+    const mode = cfg.authMode ?? 'inherit'
+    const session = await Endge.auth.requests.resolve(
+      mode === 'profile'
+        ? { mode: 'profile', profile: String(cfg.authProfileIdentity ?? '').trim() }
+        : { mode },
+    )
+    return { url, session }
+  }
+
+  private async _fetchRest(url: string, authHeaders: Record<string, string>, etag: string | null): Promise<Response> {
+    const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders }
+    if (etag) {
+      headers['If-None-Match'] = etag
+    }
+    // no-store: HTTP-кэш браузера не подменяет условную проверку снимка.
+    return await fetch(url, { method: 'GET', headers, signal: this._abortController.signal, cache: 'no-store' })
+  }
+
+  // Рабочий контекст, пользователь и effective locale, к которым привязан снимок.
+  private _snapshotScope(): string {
+    try {
+      const context = Endge.context.serialize()
+      return pageCacheJson({
+        workspace: context.workspace ?? null,
+        facets: context.facets ?? {},
+        user: Endge.context.getCurrentUser() ?? null,
+        locale: context.locale ?? null,
+      })
+    }
+    catch {
+      return ''
+    }
+  }
+
+  private async _snapshotKey(cfg: VocabRuntimeConfig, url: string, session: AuthResolvedSession, scope: string): Promise<string> {
+    const input = [
+      'endge-vocab-snapshot',
+      1,
+      scope,
+      // Только идентичность профиля и субъекта: credentials в ключ и запись не попадают.
+      { auth: cfg.authMode, profile: session.profileIdentity ?? null, subject: session.subject ?? null },
+      'live',
+      { method: 'GET', url },
+      cfg.identity,
+      this._snapshotFingerprint(cfg),
+    ]
+    return globalThis.crypto?.subtle ? await pageCacheDigest(input) : pageCacheJson(input)
+  }
+
+  // Fingerprint Source и влияющих на результат DataView/Converter.
+  private _snapshotFingerprint(cfg: VocabRuntimeConfig): string {
+    const versions: Record<string, unknown> = {}
+    const visit = (artifact: ProgramArtifact): void => {
+      const key = `${artifact.ref.entityType}:${artifact.ref.identity || artifact.ref.id}`
+      if (Object.hasOwn(versions, key)) {
+        return
+      }
+      versions[key] = [artifact.sourceHash, artifact.compilerVersion, artifact.contextHash ?? null]
+      for (const child of artifact.children ?? []) {
+        visit(child)
+      }
+      for (const dependency of artifact.dependencies ?? []) {
+        if (dependency.validationOnly || dependency.entityType !== 'data-view') {
+          continue
+        }
+        const next = Endge.program.getArtifact('data-view', dependency.identity ?? dependency.id)
+        if (next) {
+          visit(next)
+        }
+        else { versions[`data-view:${dependency.identity ?? dependency.id}`] = null }
+      }
+    }
+    if (cfg.artifact) {
+      visit(cfg.artifact)
+    }
+    for (const output of cfg.outputs) {
+      for (const transform of output.transforms ?? []) {
+        if (transform.kind !== 'converter') {
+          continue
+        }
+        const converter = Endge.domain.getConverterByIdentity(transform.identity)
+        versions[`converter:${transform.identity}`] = converter
+          ? [converter.meta ?? null, String(converter.customHandler ?? '')]
+          : null
+      }
+    }
+    return pageCacheJson(versions)
   }
 
   /**
@@ -706,7 +1049,12 @@ export class EndgeVocabs_Module extends EndgeModule {
     return cfg
   }
 
-  private async _loadShared(cfg: VocabRuntimeConfig, force: boolean, dataMode: 'live' | 'mock' = 'live'): Promise<any[]> {
+  private async _loadShared(
+    cfg: VocabRuntimeConfig,
+    force: boolean,
+    dataMode: 'live' | 'mock' = 'live',
+    restPolicy: VocabRestPolicy | null = null,
+  ): Promise<any[]> {
     const requestKey = `${dataMode}:${cfg.identity}`
     const existing = this._inFlight.get(requestKey)
     if (existing) {
@@ -720,7 +1068,7 @@ export class EndgeVocabs_Module extends EndgeModule {
       }
     }
 
-    const request = this.loadVocab(cfg.identity, { throwOnError: true, dataMode })
+    const request = this._loadVocab(cfg.identity, { throwOnError: true, dataMode }, restPolicy)
       .finally(() => {
         if (this._inFlight.get(requestKey) === request) {
           this._inFlight.delete(requestKey)
@@ -844,13 +1192,13 @@ export class EndgeVocabs_Module extends EndgeModule {
       throw new Error(`Vocab "${identity}": ${message}`)
     }
     const provider = artifact.payload.provider ?? null
-    const rawBaseUrl = provider?.baseUrl
+    const rawBaseUrl = provider?.kind === 'rest' ? provider.endpoint : provider?.baseUrl
     const baseApiUrl = typeof rawBaseUrl === 'string'
       ? rawBaseUrl
       : rawBaseUrl?.kind === 'env'
         ? `{${rawBaseUrl.name}}`
         : ''
-    const slug = String(provider?.collection ?? '').trim()
+    const slug = provider?.kind === 'payload' ? String(provider.collection ?? '').trim() : ''
     const auth = provider?.auth
     return {
       idKey,
@@ -860,6 +1208,7 @@ export class EndgeVocabs_Module extends EndgeModule {
       authMode: auth?.mode ?? 'inherit',
       authProfileIdentity: auth?.profile ?? null,
       provider,
+      cache: provider?.kind === 'rest' ? artifact.payload.cache ?? null : null,
       mock: artifact.payload.mock ?? null,
       outputs: artifact.payload.outputs,
       artifact,

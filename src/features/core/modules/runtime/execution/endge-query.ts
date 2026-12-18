@@ -2,6 +2,7 @@ import type { RQuery } from '@/features/core/modules/domain/entities/RQuery'
 
 import type { QueryProgramPayload } from '@/features/core/modules/program/domain/types/program.types'
 import type { GraphQLResponseError } from '@/features/core/modules/runtime/domain/graphql-query-error'
+import type { QueryCachePolicy } from '@/features/core/modules/runtime/domain/query-cache.types'
 import type { QueryExecutionContext, QueryExecutionObserver } from '@/features/core/modules/runtime/domain/query-execution.types'
 
 import type { RuntimeParentRef } from '@/features/core/modules/runtime/domain/runtime-execute.type'
@@ -9,30 +10,46 @@ import type { QueryRuntimeHost } from '@/features/core/modules/runtime/hosts/Que
 import { Endge } from '@/features/core/kernel/endge'
 import { QueryExecutor_Adapter } from '@/features/core/modules/runtime/adapters/QueryExecutor_Adapter'
 import { formatGraphQLResponseErrors } from '@/features/core/modules/runtime/domain/graphql-query-error'
+import { normalizeQueryCachePolicy } from '@/features/core/modules/runtime/domain/query-cache.types'
+import { QueryResponseCacheService } from '@/features/core/modules/runtime/services/query-cache/QueryResponseCacheService'
 
 /**
  * Модуль выполнения доменных query: custom executor, mock data и REST.
  */
 export class EndgeQuery {
   private readonly _executor: QueryExecutor_Adapter
+  // Runtime-owned кэш HTTP-ответов REST GET; политику выбирает место запуска Query.
+  public readonly responseCache: QueryResponseCacheService
 
   /**
    * Создаёт query module с явным transport adapter.
    */
-  public constructor(executor: QueryExecutor_Adapter = createQueryExecutor()) {
-    this._executor = executor
+  public constructor(
+    executor?: QueryExecutor_Adapter,
+    responseCache: QueryResponseCacheService = createQueryResponseCache(),
+  ) {
+    this.responseCache = responseCache
+    this._executor = executor ?? createQueryExecutor(responseCache)
   }
 
   /**
    * Выполняет query через compiled artifact и сохраняет результат в Raph.
    * observer видит итоговый HTTP-запрос и ответ (например, для панели запуска в IDE).
+   * options.cache — политика кэша HTTP-ответа этого запуска (только REST GET), тот же механизм,
+   * что `.cache(...)` Query-ноды Composition.
    */
   async run(
     query: RQuery,
     params: Record<string, unknown> = {},
     parent?: RuntimeParentRef | null,
-    options: { observer?: QueryExecutionObserver, signal?: AbortSignal, artifactReader?: import('../domain/runtime-host.types').RuntimeArtifactReader } = {},
+    options: {
+      observer?: QueryExecutionObserver
+      signal?: AbortSignal
+      artifactReader?: import('../domain/runtime-host.types').RuntimeArtifactReader
+      cache?: QueryCachePolicy
+    } = {},
   ): Promise<any> {
+    const cache = options.cache ? normalizeQueryCachePolicy(options.cache) : undefined
     const idOrIdentity = query.id ?? query.identity
     const artifact = idOrIdentity != null
       ? options.artifactReader?.getArtifact<QueryProgramPayload>('query', idOrIdentity) ?? Endge.program.getQueryArtifact(idOrIdentity)
@@ -55,7 +72,7 @@ export class EndgeQuery {
     }
 
     try {
-      return await host.run(undefined, options)
+      return await host.run(undefined, { observer: options.observer, signal: options.signal, cache })
     }
     finally {
       await Endge.runtime.destroyRuntimeTreeAsync(host.id)
@@ -71,6 +88,7 @@ export class EndgeQuery {
     signal?: AbortSignal
     onGraphQLErrors?: QueryExecutionContext['onGraphQLErrors']
     observer?: QueryExecutionObserver
+    cache?: QueryCachePolicy
   }): Promise<any> {
     return this._executor.execute({
       payload: input.payload,
@@ -79,7 +97,24 @@ export class EndgeQuery {
       onGraphQLErrors: input.onGraphQLErrors,
       onRequest: input.observer?.onRequest,
       onResponse: input.observer?.onResponse,
+      onCache: input.observer?.onCache,
+      cache: input.cache,
     })
+  }
+
+  /**
+   * Удаляет снимки ответов текущего рабочего контекста (workspace, фасеты, пользователь).
+   * Снимки других контекстов и остальные базы IndexedDB не затрагиваются.
+   */
+  public clearCache(): Promise<void> {
+    return this.responseCache.clearScope()
+  }
+
+  /**
+   * Reset Runtime: освобождает память кэша и отклоняет поздние записи; IndexedDB сохраняется.
+   */
+  public resetCache(): void {
+    this.responseCache.resetMemory()
   }
 
   /**
@@ -107,8 +142,31 @@ export class EndgeQuery {
   }
 }
 
-function createQueryExecutor(): QueryExecutor_Adapter {
+function createQueryResponseCache(): QueryResponseCacheService {
+  return new QueryResponseCacheService({
+    readContext: () => {
+      if (!Endge.isConfigured) {
+        return null
+      }
+      try {
+        const context = Endge.context.serialize()
+        return {
+          workspace: context.workspace ?? null,
+          facets: context.facets ?? {},
+          user: Endge.context.getCurrentUser() ?? null,
+          locale: context.locale ?? null,
+        }
+      }
+      catch {
+        return null
+      }
+    },
+  })
+}
+
+function createQueryExecutor(responseCache: QueryResponseCacheService): QueryExecutor_Adapter {
   return new QueryExecutor_Adapter({
+    responseCache,
     resolveVariable: source => Endge.workspace.variables.resolve(source) || source,
     resolveAuth: (policy, options) => Endge.auth.requests.resolve(policy, options),
     reportWarning: (message) => {

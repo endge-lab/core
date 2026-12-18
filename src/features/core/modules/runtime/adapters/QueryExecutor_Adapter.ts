@@ -3,12 +3,14 @@ import type { AuthRequestPolicy, AuthResolvedSession, AuthResolveOptions } from 
 import type { RQueryAuth } from '@/features/core/modules/domain/types/document/query.types'
 import type { QueryProgramOutput, QueryProgramPayload } from '@/features/core/modules/program/domain/types/program.types'
 import type { GraphQLResponseError } from '@/features/core/modules/runtime/domain/graphql-query-error'
+import type { QueryCachePolicy } from '@/features/core/modules/runtime/domain/query-cache.types'
 import type {
   QueryExecutionContext,
   QueryExecutionObserver,
   QueryExecutionRequest,
   QueryExecutionResponse,
 } from '@/features/core/modules/runtime/domain/query-execution.types'
+import type { QueryCacheTransportResponse, QueryResponseCacheService } from '@/features/core/modules/runtime/services/query-cache/QueryResponseCacheService'
 import type { SourceExpressionIR } from '@/features/core/modules/source/domain/types/source-expression.types'
 
 import axios from 'axios'
@@ -29,6 +31,8 @@ export interface QueryExecutorDependencies {
   reportWarning: (message: string, data?: unknown) => void
   // Публикует GraphQL errors ответа при errorPolicy: 'all'.
   reportGraphQLErrors?: (input: { url: string, operationName?: string, errors: readonly GraphQLResponseError[] }) => void
+  // Runtime-owned кэш HTTP-ответов REST GET; без него политика cache отклоняется.
+  responseCache?: QueryResponseCacheService
 }
 
 /**
@@ -56,7 +60,10 @@ export class QueryExecutor_Adapter {
    */
   public async execute(context: QueryExecutionContext): Promise<any> {
     if (!context.payload.mockDataEnabled) {
-      return await this._executeByProtocol(context.payload, context.vars ?? {}, context.signal, context.onGraphQLErrors, context)
+      if (context.cache && context.payload.type !== 'query-rest') {
+        throw new Error(`[Query cache] Политика cache поддерживается только REST GET; тип Query "${context.payload.type}".`)
+      }
+      return await this._executeByProtocol(context.payload, context.vars ?? {}, context.signal, context.onGraphQLErrors, context, context.cache)
     }
     const data = this._readMockData(context.payload.mockData)
     return context.payload.type === 'query-gql'
@@ -99,9 +106,10 @@ export class QueryExecutor_Adapter {
     signal?: AbortSignal,
     onGraphQLErrors?: QueryExecutionContext['onGraphQLErrors'],
     observer: QueryExecutionObserver = {},
+    cache?: QueryCachePolicy,
   ): Promise<any> {
     if (payload.type === 'query-rest') {
-      return this._runRest(payload, vars, signal, observer)
+      return this._runRest(payload, vars, signal, observer, cache)
     }
     if (payload.type === 'query-gql') {
       return this._runGraphQL(payload, vars, signal, onGraphQLErrors, observer)
@@ -136,7 +144,8 @@ export class QueryExecutor_Adapter {
     const timeoutMs = this._asOptionalNumber(this._evaluateRequestValue(payload.timeoutMs, vars))
     const auth = this._evaluateRequestValue(payload.auth, vars) as RQueryAuth | undefined
     const params: Record<string, unknown> = {}
-    const authKeys = await this._applyAuth(auth, headers, params)
+    const { authHeaders, authParams } = await this._applyAuth(auth, headers, params)
+    const authKeys = { authHeaders, authParams }
     const body = {
       query: String(payload.query ?? ''),
       ...(payload.operationName ? { operationName: payload.operationName } : {}),
@@ -292,6 +301,7 @@ export class QueryExecutor_Adapter {
     vars: Record<string, unknown>,
     signal?: AbortSignal,
     observer: QueryExecutionObserver = {},
+    cache?: QueryCachePolicy,
   ): Promise<any> {
     const endpointSource = String(this._evaluateRequestValue(payload.endpoint, vars) ?? '')
     const queryPathSource = String(this._evaluateRequestValue(payload.query, vars) ?? '')
@@ -312,6 +322,10 @@ export class QueryExecutor_Adapter {
     const sendAsFormUrlencoded = Boolean(this._evaluateRequestValue(payload.sendAsFormUrlencoded, vars))
     const timeoutMs = this._asOptionalNumber(this._evaluateRequestValue(payload.timeoutMs, vars))
     const auth = this._evaluateRequestValue(payload.auth, vars) as RQueryAuth | undefined
+    // Фактический метод проверяется до обращения к кэшу: вычисляемый метод мог дать не GET.
+    if (cache && method !== 'GET') {
+      throw new Error(`[Query cache] Политика cache поддерживается только REST GET; фактический метод запроса ${method} at ${url}.`)
+    }
 
     let data: any
     let params: Record<string, any> | undefined
@@ -338,7 +352,10 @@ export class QueryExecutor_Adapter {
       }
     }
 
-    const authKeys = await this._applyAuth(auth, headers, (params ??= {}))
+    const { scope: authScope, ...authKeys } = await this._applyAuth(auth, headers, (params ??= {}))
+    if (cache) {
+      return await this._runCachedGet({ cache, url, headers, params, timeoutMs, authKeys, authScope, signal, observer })
+    }
     this._notifyRequest(observer, {
       protocol: 'REST',
       method,
@@ -371,6 +388,57 @@ export class QueryExecutor_Adapter {
     }
     this._notifyResponse(observer, response)
     return response.data
+  }
+
+  /**
+   * REST GET с политикой кэша: снимок, If-None-Match и разбор 200/304 принадлежат
+   * runtime-кэшу ответов; здесь только фактическая отправка и наблюдение запроса.
+   */
+  private async _runCachedGet(input: {
+    cache: QueryCachePolicy
+    url: string
+    headers: Record<string, string>
+    params: Record<string, unknown>
+    timeoutMs?: number
+    authKeys: { authHeaders: string[], authParams: string[] }
+    authScope: { mode: string, profile: string | null, subject: string | null }
+    signal?: AbortSignal
+    observer: QueryExecutionObserver
+  }): Promise<unknown> {
+    const responseCache = this._dependencies.responseCache
+    if (!responseCache) {
+      throw new Error('[Query cache] Кэш ответов Query недоступен в этом executor.')
+    }
+    const { url, params, timeoutMs, signal, observer } = input
+    const send = async (conditional: Record<string, string>): Promise<QueryCacheTransportResponse> => {
+      const headers = { ...input.headers, ...conditional }
+      this._notifyRequest(observer, { protocol: 'REST', method: 'GET', url, headers, params, timeoutMs, ...input.authKeys })
+      let response: { data: unknown, status?: number, statusText?: string, headers?: unknown }
+      try {
+        response = await this._http.request({
+          url,
+          method: 'GET',
+          headers,
+          params,
+          timeout: timeoutMs,
+          signal,
+          // 304 — штатный ответ условного GET, а не ошибка транспорта.
+          validateStatus: status => (status >= 200 && status < 300) || status === 304,
+        })
+      }
+      catch (error: any) {
+        this._throwHttpError(error, { protocol: 'REST', method: 'GET', url }, signal, observer)
+      }
+      this._notifyResponse(observer, response)
+      return { status: response.status, headers: this._plainHeaders(response.headers), data: response.data }
+    }
+    return await responseCache.execute({
+      policy: input.cache,
+      request: { url, params, headers: input.headers, ...input.authKeys, auth: input.authScope },
+      signal,
+      send,
+      onOutcome: outcome => observer.onCache?.(outcome),
+    })
   }
 
   /**
@@ -596,13 +664,13 @@ export class QueryExecutor_Adapter {
     auth: RQueryAuth | undefined,
     headers: Record<string, string>,
     qs?: Record<string, unknown>,
-  ): Promise<{ authHeaders: string[], authParams: string[] }> {
+  ): Promise<{ authHeaders: string[], authParams: string[], scope: { mode: string, profile: string | null, subject: string | null } }> {
     const current: RQueryAuth = auth ?? { mode: 'inherit' }
 
     if (current.mode === 'none') {
       const headerName = current.headerName ?? 'Authorization'
       delete headers[headerName]
-      return { authHeaders: [], authParams: [] }
+      return { authHeaders: [], authParams: [], scope: { mode: 'none', profile: null, subject: null } }
     }
 
     const profile = String(current.profile ?? '').trim()
@@ -615,18 +683,20 @@ export class QueryExecutor_Adapter {
         : { mode: 'inherit' },
     )
     const token = session.accessToken
+    // Identity профиля и субъекта для изоляции кэша ответов; credentials сюда не попадают.
+    const scope = { mode: current.mode, profile: session.profileIdentity ?? null, subject: session.subject ?? null }
     if (current.sendAs === 'query') {
       if (token && qs) {
         const paramName = current.queryParamName ?? 'access_token'
         qs[paramName] = token
-        return { authHeaders: [], authParams: [paramName] }
+        return { authHeaders: [], authParams: [paramName], scope }
       }
-      return { authHeaders: [], authParams: [] }
+      return { authHeaders: [], authParams: [], scope }
     }
 
     if (!current.headerName && !current.scheme) {
       Object.assign(headers, session.headers)
-      return { authHeaders: Object.keys(session.headers ?? {}), authParams: [] }
+      return { authHeaders: Object.keys(session.headers ?? {}), authParams: [], scope }
     }
     if (!token) {
       throw new Error(`[EndgeAuth] Profile "${session.profileIdentity}" does not expose a token for custom Query auth mapping`)
@@ -634,7 +704,7 @@ export class QueryExecutor_Adapter {
     const scheme = current.scheme ?? 'Bearer'
     const headerName = current.headerName ?? 'Authorization'
     headers[headerName] = `${scheme} ${token}`
-    return { authHeaders: [headerName], authParams: [] }
+    return { authHeaders: [headerName], authParams: [], scope }
   }
 
   /**

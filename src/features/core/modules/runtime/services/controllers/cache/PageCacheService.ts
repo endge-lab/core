@@ -49,6 +49,10 @@ export function pageCacheJson(value: unknown): string {
   })
 }
 
+export async function pageCacheDigest(value: unknown): Promise<string> {
+  return digest(value)
+}
+
 async function digest(value: unknown): Promise<string> {
   const bytes = new TextEncoder().encode(pageCacheJson(value))
   const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes)

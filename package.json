@@ -1,7 +1,7 @@
 {
   "name": "@endge/core",
   "type": "module",
-  "version": "2.8.0-dev.87",
+  "version": "2.9.0-dev.88",
   "private": false,
   "packageManager": "pnpm@8.8.0",
   "license": "Apache-2.0",

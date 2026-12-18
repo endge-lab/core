@@ -49,6 +49,10 @@ const COMPOSITION_COMPLETIONS: SourceLanguageCompletion[] = [
   { label: 'storeTo', kind: 'function', insertText: `.storeTo(data('store'), {
   raw: output('raw'),
 })`, detail: 'Atomic Query output publication to Store data' },
+  { label: 'cache', kind: 'function', insertText: `.cache({
+  storage: 'indexeddb',
+  strategy: 'network-first',
+})`, detail: 'Query REST GET: conditional If-None-Match revalidation, 304 restores the stored JSON response' },
   { label: 'filterView', kind: 'function', insertText: `filterView('filter')`, detail: 'Renderable Filter view runtime' },
   { label: 'query', kind: 'function', insertText: `query('identity').withProps({})`, detail: 'Query runtime' },
   { label: 'stream', kind: 'function', insertText: `stream('identity').batch({ maxItems: 50, maxWaitMs: 16 }).dispatchTo(data('firstStore'), data('secondStore'))`, detail: 'Stream runtime routed to Store updates' },
@@ -135,6 +139,7 @@ export class CompositionSourceLanguageStrategy implements SourceLanguageStrategy
       'activateWhen',
       'applyUpdate',
       'batch',
+      'cache',
       'controller',
       'command',
       'withDependencies',

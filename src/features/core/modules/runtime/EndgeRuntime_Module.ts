@@ -894,6 +894,7 @@ export class EndgeRuntime_Module extends EndgeModule<EndgeBootContext> {
     }
     await scopesReset
     await release(() => this.controllers.resetPageCaches())
+    await release(() => this.query.resetCache())
 
     if (this._appNode) {
       await release(() => this._appNode!.dispose())

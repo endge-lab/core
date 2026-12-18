@@ -23,6 +23,27 @@ export const DEFAULT_VOCAB_LOAD_POLICY: Readonly<VocabLoadPolicy> = Object.freez
   onError: 'fail',
 })
 
+// Режим обращения REST provider к сети:
+// snapshot — допускается гидратация из сохранённого снимка, если он свеж по policy;
+// revalidate — условный GET с сохранённым ETag;
+// full — безусловный GET без чтения и записи снимка (authoring-проверка).
+export type VocabNetworkMode = 'snapshot' | 'revalidate' | 'full'
+
+// HTTP-ошибка provider. 401/403 являются границей авторизации и не допускают fallback.
+export class VocabHttpError extends Error {
+  public readonly status: number
+
+  public constructor(status: number, statusText: string = '', url?: string) {
+    super(`HTTP ${status}${statusText ? ` ${statusText}` : ''}${url ? ` at ${url}` : ''}`)
+    this.name = 'VocabHttpError'
+    this.status = status
+  }
+
+  public get isAuthDenied(): boolean {
+    return this.status === 401 || this.status === 403
+  }
+}
+
 export type VocabCacheOperationStatus
   = 'cache-hit'
     | 'loaded'

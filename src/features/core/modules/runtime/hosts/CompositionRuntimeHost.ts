@@ -1528,6 +1528,9 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
       i18nCatalog: this.getI18nCatalog(descriptor.scopePath),
       vocabCatalog: this.getVocabCatalog(descriptor.scopePath),
     }
+    if (descriptor.kind === 'query' && descriptor.cache) {
+      meta.queryCache = descriptor.cache
+    }
     if (descriptor.kind === 'controller') {
       meta.controllerDependencies = Object.fromEntries(Object.entries(descriptor.controllerDependencies ?? {}).map(([name, binding]) => [name, 'store' in binding ? { ...binding, store: this._requireStoreRuntime(binding.store) } : binding]))
     }
