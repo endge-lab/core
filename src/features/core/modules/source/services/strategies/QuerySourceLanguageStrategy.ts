@@ -6,11 +6,12 @@ import type {
   SourceLanguageSyntaxDefinition,
   SourceLanguageValidationResult,
 } from '@/features/core/modules/source/domain/types/source-engine.types'
-
 import { validateTypeExpressionUsage, validateTypeSourceExpressionUsage } from '@/features/core/modules/compiler/services/type/type-program-validation'
+
 import { compileQuerySource } from '@/features/core/modules/source/services/compilers/query-source-compile'
 import { resolveTypedSourceDocumentReference, typedSourceTypeReferenceHighlights } from '@/features/core/modules/source/services/source-document-reference'
 import { createTypeScriptLikeSourceSyntax } from '@/features/core/modules/source/services/source-language-syntax'
+import { QUERY_REFERENCE_RULES } from '@/features/core/modules/source/services/source-reference-rules'
 import { VALUE_EXPRESSION_COMPLETIONS, VALUE_EXPRESSION_FUNCTION_NAMES, VALUE_EXPRESSION_METHOD_NAMES } from '@/features/core/modules/source/services/value-expression-language'
 import { QUERY_DEFAULT_SOURCE, QUERY_GRAPHQL_DEFAULT_SOURCE } from '@/features/core/modules/source/templates/query.default.source'
 
@@ -399,18 +400,7 @@ export class QuerySourceLanguageStrategy implements SourceLanguageStrategy {
   }
 
   public resolveReference(context: SourceLanguageContext) {
-    return resolveTypedSourceDocumentReference(context, {
-      functions: {
-        converter: 'converter',
-        dataView: 'data-view',
-        filter: 'filter',
-      },
-      methods: {
-        convert: 'converter',
-        dataView: 'data-view',
-      },
-      properties: [{ property: 'profile', parentProperty: 'auth', target: 'auth-profile' }],
-    })
+    return resolveTypedSourceDocumentReference(context, QUERY_REFERENCE_RULES)
   }
 
   public semanticHighlights(context: SourceLanguageContext) {

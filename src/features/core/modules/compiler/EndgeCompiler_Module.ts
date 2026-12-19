@@ -34,8 +34,8 @@ import type {
 import type { CompositionBindingValue, CompositionProgramPayload } from '@/features/core/modules/source/domain/types/composition-source.types'
 import type { DataViewMaterializationStrategy, DataViewPipelineStep, DataViewRef } from '@/features/core/modules/source/domain/types/data-view-source.types'
 import type { FilterProgramPayload } from '@/features/core/modules/source/domain/types/filter-source.types'
-
 import type { ResponseOutputTransform } from '@/features/core/modules/source/domain/types/response-output.types'
+
 import type { SimulationSourceArtifact } from '@/features/core/modules/source/domain/types/simulation-source.types'
 import type { SourceContextValues } from '@/features/core/modules/source/domain/types/source-context.types'
 import type { SourceExpressionIR, SourceFieldDefinition } from '@/features/core/modules/source/domain/types/source-expression.types'
@@ -53,6 +53,7 @@ import { parseComponentSFC } from '@/features/core/modules/compiler/services/com
 import { analyzeComponentSFCScript } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-script'
 import { isComponentSFCBuiltInTag } from '@/features/core/modules/compiler/services/component-sfc/component-sfc-template'
 import { compileComputation } from '@/features/core/modules/compiler/services/computation/computation-compile'
+import { entityCollection, explainMissingSharedReferences, validateCompositionSharedResources, validateSharedDocumentReferences } from '@/features/core/modules/compiler/services/shared-module-validation'
 import {
   collectTypeDefinitionReferences,
   collectTypeExpressionReferences,
@@ -1398,6 +1399,7 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
           : { payload: undefined, diagnostics: [], dependencies: [] }
         const payload = i18n.payload
         const validation = payload ? this._validateComposition(payload, entity) : { diagnostics: [], dependencies: [] }
+        const sharedResources = payload ? validateCompositionSharedResources(Endge.domain.sharedModules, payload) : []
         //
         //
         return this._makeArtifact(entity, 'composition', context, {
@@ -1414,6 +1416,7 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
             ...((result.diagnostics ?? []) as Omit<ProgramDiagnostic, 'entityRef'>[]),
             ...i18n.diagnostics,
             ...validation.diagnostics,
+            ...sharedResources,
             ...(payload?.props.flatMap(prop => [
               ...this._typeContractDiagnostics(prop.type, `props.${prop.key}.type`),
               ...this._typeContractDiagnostics(typeVariantsExpression(prop), `props.${prop.key}.type`),
@@ -2389,6 +2392,22 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
    * Метод централизует ref, source hash, diagnostics, status, capabilities
    * и compiler version, чтобы handlers описывали только payload-специфику.
    */
+  // Persisted workspace document (not built-in, not code-defined, not owned by a module).
+  private _isPersistedWorkspaceDocument(collection: string, identity: string): boolean {
+    const lookup: Record<string, (value: string) => unknown> = {
+      types: value => Endge.domain.getType(value),
+      queries: value => Endge.domain.getQuery(value),
+      stores: value => Endge.domain.getStore(value),
+      compositions: value => Endge.domain.getComposition(value),
+      components: value => Endge.domain.getComponentSFC(value),
+      filters: value => Endge.domain.getFilter(value),
+      styles: value => Endge.domain.getStyle(value),
+      mocks: value => Endge.domain.getMock(value),
+    }
+    const entity = lookup[collection]?.(identity) as { isPrimitive?: boolean, origin?: { kind?: string } } | null | undefined
+    return !!entity && !entity.isPrimitive && entity.origin?.kind !== 'builtin' && !Endge.domain.sharedModules.owner(collection, identity)
+  }
+
   private _makeArtifact<TEntity, TPayload>(
     entity: TEntity,
     entityType: ProgramEntityType,
@@ -2404,9 +2423,20 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
     },
   ): ProgramArtifact<TPayload> {
     const ref = this._makeRef(entity, entityType)
-    const diagnostics = [
+    const authored = [
       ...this._collectEntityDiagnostics(entity),
       ...(options.diagnostics ?? []),
+    ]
+    const ownerIdentity = (entity as { identity?: unknown }).identity
+    const diagnostics = [
+      ...authored,
+      ...validateSharedDocumentReferences(
+        Endge.domain.sharedModules,
+        { collection: entityCollection(entityType), identity: typeof ownerIdentity === 'string' ? ownerIdentity : undefined },
+        options.dependencies ?? [],
+        (collection, identity) => this._isPersistedWorkspaceDocument(collection, identity),
+      ),
+      ...explainMissingSharedReferences(Endge.domain.sharedModules, authored),
     ].map(diagnostic => ({ ...diagnostic, entityRef: ref }))
     const blockingDiagnostics = diagnostics.filter(diagnostic => !options.nonBlockingSourcePaths?.includes(diagnostic.sourcePath ?? ''))
     const status = blockingDiagnostics.some(diagnostic => diagnostic.severity === 'error')

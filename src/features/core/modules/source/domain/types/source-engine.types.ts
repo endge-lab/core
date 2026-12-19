@@ -129,6 +129,8 @@ export type SourceDocumentReferenceTarget
     | 'style'
     | 'type'
     | 'vocabs'
+    // resource('module:export') of a connected shared module.
+    | 'module-resource'
 
 // Семантическая ссылка из source на внешний доменный документ.
 export interface SourceDocumentReference {

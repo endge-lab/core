@@ -7,10 +7,10 @@ import type { RComposition } from '@/features/core/modules/domain/entities/RComp
 import type { RComputation } from '@/features/core/modules/domain/entities/RComputation'
 import type { RConfiguration } from '@/features/core/modules/domain/entities/RConfiguration'
 import type { RConverter } from '@/features/core/modules/domain/entities/RConverter'
-
 import type { RDataView } from '@/features/core/modules/domain/entities/RDataView'
 
 import type { RFacet } from '@/features/core/modules/domain/entities/RFacet'
+
 import type { RFacetDocument } from '@/features/core/modules/domain/entities/RFacetDocument'
 import type { RFilter } from '@/features/core/modules/domain/entities/RFilter'
 import type { RI18nBundle } from '@/features/core/modules/domain/entities/RI18nBundle'
@@ -49,6 +49,7 @@ import { RFacet as Facet } from '@/features/core/modules/domain/entities/RFacet'
 import { RFacetDocument as FacetDocument } from '@/features/core/modules/domain/entities/RFacetDocument'
 import { RFolder } from '@/features/core/modules/domain/entities/RFolder'
 import { ResolvedEntityIndex } from '@/features/core/modules/domain/resolved/resolved-entity-index'
+import { materializeSharedModuleDocuments, SharedModuleRegistry } from '@/features/core/modules/domain/shared-modules/shared-modules'
 import {
   ComponentType,
   FilterType,
@@ -363,6 +364,7 @@ function replaceMapEntry<K, V>(
 export class EndgeDomain_Module extends EndgeModule<EndgeBootContext> {
   // Несохраняемые дескрипторы, материализованные ядром, плагинами и компилятором.
   public readonly resolved = new ResolvedEntityIndex()
+  private readonly _sharedModules = new SharedModuleRegistry()
   private _facetsById: Map<string | number, RFacet> = new Map()
   private _facetsByIdentity: Map<string, RFacet> = new Map()
   private _facetDocumentsById: Map<string | number, RFacetDocument> = new Map()
@@ -459,8 +461,17 @@ export class EndgeDomain_Module extends EndgeModule<EndgeBootContext> {
   /**
    * Загружает persisted Domain из локального source, bundle или repository snapshot.
    */
+  /**
+   * Shared modules connected to the loaded workspace and owners of their documents.
+   */
+  public get sharedModules(): SharedModuleRegistry {
+    return this._sharedModules
+  }
+
   public override async load(ctx: EndgeBootContext): Promise<void> {
     this.reset()
+    // Live snapshots replace the registry below; autonomous bundles provide embedded resources.
+    this._sharedModules.replace(ctx.sharedModules ?? [])
 
     if (ctx.mode === 'debugger') {
       return
@@ -748,6 +759,8 @@ export class EndgeDomain_Module extends EndgeModule<EndgeBootContext> {
     const folders = snapshot.documents.folders
     const folderIds = snapshotIdentityToServerID(folders)
     const documents = snapshot.documents
+    this._sharedModules.replace(snapshot.modules ?? [])
+    const shared = materializeSharedModuleDocuments(snapshot.modules ?? [])
     const plain: EndgeDomainPlain = {
       facets: normalizeSnapshotDocuments(documents.facets ?? [], new Map()).map((facet) => {
         const source = (documents.facets ?? []).find(value => value.state.id === facet.id)
@@ -783,6 +796,12 @@ export class EndgeDomain_Module extends EndgeModule<EndgeBootContext> {
       pageTemplates: [],
       pages: [],
       navigations: normalizeSnapshotDocuments(documents.navigations, folderIds),
+    }
+    // Module documents keep their own owner; they are materialized next to the
+    // workspace documents under module:entity identities and never in its folders.
+    for (const [key, items] of Object.entries(shared)) {
+      const target = (plain as unknown as Record<string, Record<string, unknown>[]>)[key]
+      target?.push(...items)
     }
 
     this.importFromSchema(EndgeDomain_Module.parsePlain(plain))

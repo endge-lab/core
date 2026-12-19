@@ -6,7 +6,7 @@ import { selectCoreLifecycleNodes } from '@/features/core/kernel/config/debugger
 import { ENDGE_CORE_MODULES } from '@/features/core/kernel/config/modules.config'
 import { EndgeDebuggerReadOnlyError } from '@/features/core/kernel/errors/EndgeDebuggerReadOnlyError'
 import { readEndgeBundle } from '@/features/core/kernel/services/EndgeBundleCodec_Service'
-import { selectDeliveryProgram, selectDeliveryRenderers } from '@/features/core/kernel/tools/bundle-delivery'
+import { deliverySharedModules, selectDeliveryProgram, selectDeliveryRenderers } from '@/features/core/kernel/tools/bundle-delivery'
 import { prepareDebuggerSnapshot } from '@/features/core/kernel/tools/debugger-snapshot'
 import { materializeDeliveryDomain, projectDeliveryDocuments } from '@/features/core/kernel/tools/delivery-domain'
 import { expandDeliveryFacets } from '@/features/core/kernel/tools/delivery-facets'
@@ -89,6 +89,7 @@ class EndgeCore extends EndgeFederation.define({
       scope: { workspaceIdentity },
       context: { facets },
       deliveryProgram: program,
+      sharedModules: deliverySharedModules(container.delivery),
       plainSource: materializeDeliveryDomain(program),
     } satisfies EndgeBootContext)
   }

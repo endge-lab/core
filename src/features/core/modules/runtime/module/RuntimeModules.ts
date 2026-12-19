@@ -2,7 +2,7 @@ import type { ModuleArtifactLoader, ModuleContribution, ScopedModule } from './m
 import type { ModuleReference } from './module-reference'
 import type { RuntimeScope } from '@/features/core/modules/runtime/RuntimeScope'
 import { moduleReferenceKey } from './module-artifact'
-import { isModuleReference } from './module-reference'
+import { isModuleReference, isModuleResourceReference } from './module-reference'
 
 type Contributions = Map<string, Map<string, unknown>>
 
@@ -141,7 +141,9 @@ export class RuntimeModules {
   private _replace(scope: RuntimeScope, attachment: string, state: Attachment, reference: ModuleReference): Promise<void> {
     const scopeSignal = scope.signal
     const signal = scopeSignal && AbortSignal.any([scopeSignal, state.controller.signal])
-    const nextReference = { identity: reference.identity, version: reference.version }
+    const nextReference: ModuleReference = reference.resource
+      ? { identity: reference.identity, version: reference.version, resource: reference.resource }
+      : { identity: reference.identity, version: reference.version }
     const run = async () => {
       if (!signal || signal.aborted) {
         throw new DOMException('Module scope is inactive.', 'AbortError')
@@ -167,7 +169,8 @@ export class RuntimeModules {
   }
 
   private async _prepare(scope: RuntimeScope, attachment: string, reference: ModuleReference, signal: AbortSignal): Promise<PreparedModule> {
-    if (!this._loader || !isModuleReference(reference.identity, reference.version)) {
+    const valid = reference.resource ? isModuleResourceReference(reference) : isModuleReference(reference.identity, reference.version)
+    if (!this._loader || !valid) {
       throw new Error(`Cannot load module "${moduleReferenceKey(reference)}". Check the host loader and exact version.`)
     }
     const artifact = await this._loader(Object.freeze(reference), signal)

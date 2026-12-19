@@ -106,7 +106,8 @@ function executionArtifact(artifact: ProgramArtifact): PortableProgramArtifact {
   }
 }
 
-function stripValidationMetadata(value: unknown): unknown {
+// Removes compiler-only validation data (non-selected branches) from execution artifacts.
+export function stripValidationMetadata(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(stripValidationMetadata)
   }
@@ -121,6 +122,13 @@ function stripValidationMetadata(value: unknown): unknown {
   const result: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(record)) {
     if (key === 'contextSwitch' && typeof record.identity === 'string' && typeof record.kind === 'string') {
+      continue
+    }
+    // Shared resource branches are validated at compile time; the bundle keeps the selected reference.
+    if (key === 'contextSwitch' && record.kind === 'module-resource' && typeof record.reference === 'string') {
+      continue
+    }
+    if (key === 'rendererVariants' && typeof record.kind === 'string') {
       continue
     }
     if (key === 'contextVariants' && typeof record.kind === 'string') {

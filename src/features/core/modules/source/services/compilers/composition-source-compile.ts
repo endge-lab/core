@@ -34,7 +34,7 @@ import { isEndgeSFCRendererTag } from '@/features/core/modules/domain/types/comp
 import { normalizePageCacheOptions } from '@/features/core/modules/runtime/domain/controllers/page-cache.types'
 import { normalizeQueryCachePolicy, QueryCachePolicyError } from '@/features/core/modules/runtime/domain/query-cache.types'
 import { DEFAULT_VOCAB_LOAD_POLICY } from '@/features/core/modules/runtime/domain/vocab-cache.types'
-import { ADAPTER_RENDERER_SELECTION, isModuleReference, parseModuleRendererSelection } from '@/features/core/modules/runtime/module/module-reference'
+import { ADAPTER_RENDERER_SELECTION, isModuleReference, MODULE_RESOURCE_SELECTION_PREFIX, parseModuleRendererSelection, parseModuleResourceReference } from '@/features/core/modules/runtime/module/module-reference'
 import {
   compileSourceExpression,
   diagnostic,
@@ -448,6 +448,13 @@ function readResources(
       continue
     }
     declared.add(name)
+    if (t.isCallExpression(expression) && isSharedResourceExpression(expression)) {
+      const shared = readSharedResource(expression, diagnostics, `resources.${path}`, executionContext)
+      if (shared) {
+        resources.push({ name, path, scopePath, kind: 'module-resource', ...shared, sourceOrder: order.value++ })
+      }
+      continue
+    }
     if (t.isCallExpression(expression) && t.isIdentifier(expression.callee)
       && ['module', 'contextSwitch'].includes(expression.callee.name)) {
       const reference = readModuleResource(expression, diagnostics, `resources.${path}`, executionContext)
@@ -461,7 +468,7 @@ function readResources(
       || !t.isIdentifier(expression.callee)
       || (expression.callee.name !== 'style' && expression.callee.name !== 'i18n' && expression.callee.name !== 'operationHistory')
     ) {
-      diagnostics.push(diagnostic('error', 'composition-resource-kind', `Resource "${path}" должен иметь вид style(identity), i18n(identity), operationHistory(options) или module(identity, version).`, `resources.${path}`, expression))
+      diagnostics.push(diagnostic('error', 'composition-resource-kind', `Resource "${path}" должен иметь вид style(identity), i18n(identity), operationHistory(options), resource('module:export') или module(identity, version).`, `resources.${path}`, expression))
       continue
     }
     const kind = expression.callee.name
@@ -545,6 +552,56 @@ function readModuleResource(
   return selected
     ? { ...selected, contextSwitch: { default: fallback, cases: branches.map((branch, index) => ({ when: branch.when, reference: alternatives[index] ?? null })) } }
     : null
+}
+
+// resource('module:export') or contextSwitch whose default is such a call.
+function isSharedResourceExpression(expression: t.CallExpression): boolean {
+  if (t.isIdentifier(expression.callee, { name: 'resource' })) {
+    return true
+  }
+  if (!t.isIdentifier(expression.callee, { name: 'contextSwitch' })) {
+    return false
+  }
+  const definition = expression.arguments[0]
+  const fallback = definition && t.isObjectExpression(definition) ? propertyValue(definition, 'default') : null
+  const node = fallback ? unwrapExpression(fallback) : null
+  return !!node && t.isCallExpression(node) && t.isIdentifier(node.callee, { name: 'resource' })
+}
+
+function readSharedResource(
+  expression: t.CallExpression,
+  diagnostics: DiagnosticDraft[],
+  path: string,
+  executionContext: Readonly<Record<string, string>>,
+): { reference: string, contextSwitch?: { default: string | null, cases: Array<{ when: Readonly<Record<string, string>>, reference: string | null }> } } | null {
+  if (!t.isIdentifier(expression.callee, { name: 'contextSwitch' })) {
+    const reference = readSharedResourceReference(expression, diagnostics, path)
+    return reference ? { reference } : null
+  }
+  const definition = readContextSwitchDefinition(expression, diagnostics, path)
+  if (!definition) {
+    return null
+  }
+  const fallback = readSharedResourceReference(definition.defaultExpression, diagnostics, `${path}.default`)
+  const alternatives = definition.branches.map((branch, index) => readSharedResourceReference(branch.use, diagnostics, `${path}.cases.${index}.use`))
+  const selectedIndex = selectContextCase(definition.branches, executionContext)
+  const selected = selectedIndex == null ? fallback : alternatives[selectedIndex]
+  return selected
+    ? { reference: selected, contextSwitch: { default: fallback, cases: definition.branches.map((branch, index) => ({ when: branch.when, reference: alternatives[index] ?? null })) } }
+    : null
+}
+
+// Reads resource('module:export'). The module identity is the first segment.
+function readSharedResourceReference(raw: t.Expression, diagnostics: DiagnosticDraft[], path: string): string | null {
+  const call = unwrapExpression(raw)
+  if (t.isCallExpression(call) && t.isIdentifier(call.callee, { name: 'resource' }) && call.arguments.length === 1) {
+    const reference = readStringArgument(call, 0)
+    if (reference && parseModuleResourceReference(reference)) {
+      return reference
+    }
+  }
+  diagnostics.push(diagnostic('error', 'composition-resource-reference', 'Используйте resource(\'module:export\') с идентификатором модуля и экспорта.', path, call))
+  return null
 }
 
 function readModuleReference(raw: t.Expression, diagnostics: DiagnosticDraft[], path: string) {
@@ -1123,18 +1180,25 @@ function readRuntime(
         continue
       }
       const renderers: NonNullable<CompositionRuntimeDescriptor['renderers']> = {}
+      const rendererVariants: NonNullable<CompositionRuntimeDescriptor['rendererVariants']> = {}
       for (const property of config.properties) {
         const tag = t.isObjectProperty(property) && !property.computed ? propertyName(property.key) : undefined
         if (!isEndgeSFCRendererTag(tag) || !t.isObjectProperty(property) || !t.isExpression(property.value)) {
           diagnostics.push(diagnostic('error', 'composition-renderers-primitive', '.withRenderers(...) принимает заменяемые SFC-теги.', path, property))
           continue
         }
-        const selected = readRendererSelection(property.value, executionContext, diagnostics, `${path}.${tag}`)
+        const { selected, variants } = readRendererSelection(property.value, executionContext, diagnostics, `${path}.${tag}`)
         if (selected) {
           renderers[tag] = selected
         }
+        if (variants.some(value => value.startsWith(MODULE_RESOURCE_SELECTION_PREFIX))) {
+          rendererVariants[tag] = variants
+        }
       }
       descriptor.renderers = renderers
+      if (Object.keys(rendererVariants).length) {
+        descriptor.rendererVariants = rendererVariants
+      }
       continue
     }
     if (modifier.name === 'withProps') {
@@ -1612,27 +1676,34 @@ function readRendererSelection(
   executionContext: Readonly<Record<string, string>>,
   diagnostics: DiagnosticDraft[],
   path: string,
-): string | undefined {
+): { selected: string | undefined, variants: string[] } {
   const read = (raw: t.Expression, sourcePath: string): string | undefined => {
     const node = unwrapExpression(raw)
     if (t.isStringLiteral(node) && (node.value === ADAPTER_RENDERER_SELECTION || parseModuleRendererSelection(node.value))) {
       return node.value
     }
-    diagnostics.push(diagnostic('error', 'composition-renderer-reference', 'Укажите adapter:default или ссылку подключение:рендерер.', sourcePath, node))
+    // resource('module:export') assigns an exported renderer to this instance.
+    if (t.isCallExpression(node) && t.isIdentifier(node.callee, { name: 'resource' })) {
+      const reference = readSharedResourceReference(node, diagnostics, sourcePath)
+      return reference ? `${MODULE_RESOURCE_SELECTION_PREFIX}${reference}` : undefined
+    }
+    diagnostics.push(diagnostic('error', 'composition-renderer-reference', 'Укажите resource(\'module:export\'), adapter:default или ссылку подключение:рендерер.', sourcePath, node))
     return undefined
   }
   const node = unwrapExpression(expression)
   if (!t.isCallExpression(node) || !t.isIdentifier(node.callee, { name: 'contextSwitch' })) {
-    return read(node, path)
+    const selected = read(node, path)
+    return { selected, variants: selected ? [selected] : [] }
   }
   const definition = readContextSwitchDefinition(node, diagnostics, path)
   if (!definition) {
-    return undefined
+    return { selected: undefined, variants: [] }
   }
   const fallback = read(definition.defaultExpression, `${path}.default`)
   const alternatives = definition.branches.map((branch, index) => read(branch.use, `${path}.cases.${index}.use`))
   const selected = selectContextCase(definition.branches, executionContext)
-  return selected == null ? fallback : alternatives[selected]
+  const variants = [...new Set([fallback, ...alternatives].filter((value): value is string => !!value))]
+  return { selected: selected == null ? fallback : alternatives[selected], variants }
 }
 
 // Коды диагностик условия when у contextSwitch ссылок Composition.

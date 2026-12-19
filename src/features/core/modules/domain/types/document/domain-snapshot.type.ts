@@ -1,3 +1,4 @@
+import type { EndgeLiveSharedModule } from '@/features/core/modules/domain/shared-modules/shared-modules'
 import type {
   EndgeDomainBundle,
   EndgePortableDocuments,
@@ -48,4 +49,6 @@ export type EndgeLiveDomainSnapshot = Omit<EndgeDomainBundle, 'documents' | 'wor
     state: EndgeWorkspaceServerState
   }
   documents: EndgeLivePortableDocuments
+  // Published state of shared modules connected to the workspace (live /domain only).
+  modules?: EndgeLiveSharedModule[]
 }

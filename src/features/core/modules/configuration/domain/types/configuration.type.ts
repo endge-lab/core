@@ -72,8 +72,9 @@ export interface EndgeConfiguration {
   defaultAuthProfileIdentity: string | null
   sfcAdapterIds: string[]
   defaultSfcAdapterId: string
-  defaultRenderers?: Partial<Record<EndgeSFCRendererTag, ModuleRendererReference>>
-  timelinePresets?: ModuleTimelinePresetReference[]
+  // Legacy pinned catalog version or stable shared resource reference `{ resource: 'module:export' }`.
+  defaultRenderers?: Partial<Record<EndgeSFCRendererTag, WorkspaceRendererReference>>
+  timelinePresets?: WorkspaceTimelinePresetReference[]
   defaultTimelinePreset?: string
   // Effective triggers, которые наследуют editable-узлы без локальных атрибутов.
   sfcEditing: EndgeSFCEditingConfiguration
@@ -121,7 +122,7 @@ export interface EndgeCollectionPatch<T> {
 // Локальные операции inherit-слоя. Отсутствующее поле наследуется без изменений.
 export interface EndgeConfigurationPatch {
   userStateDriver?: EndgeValueOverride<EndgeWorkspaceStateDriver>
-  defaultRenderers?: Partial<Record<EndgeSFCRendererTag, EndgeValueOverride<ModuleRendererReference>>>
+  defaultRenderers?: Partial<Record<EndgeSFCRendererTag, EndgeValueOverride<WorkspaceRendererReference>>>
   vars?: EndgeCollectionPatch<EndgeVariableDefinition>
   locales?: EndgeCollectionPatch<EndgeLocaleDefinition>
   defaultLocale?: EndgeValueOverride<string>
@@ -215,4 +216,18 @@ export interface EndgeBuildContext {
   execution: EndgeExecutionContext
   configuration: EndgeConfiguration
   contextHash: string
+}
+
+// Stable reference to an exported resource of a connected shared module.
+export interface SharedResourceSelection {
+  resource: string
+}
+
+export type WorkspaceRendererReference = ModuleRendererReference | SharedResourceSelection
+
+// Shared preset entries keep the preset name used by `<TimelineChart preset="...">`.
+export type WorkspaceTimelinePresetReference = ModuleTimelinePresetReference | (SharedResourceSelection & { name: string })
+
+export function isSharedResourceSelection(value: unknown): value is SharedResourceSelection {
+  return !!value && typeof value === 'object' && typeof (value as { resource?: unknown }).resource === 'string'
 }

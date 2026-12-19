@@ -18,7 +18,7 @@ export interface SourceDocumentReferenceRules {
   }>
 }
 
-interface LocatedSourceDocumentReference {
+export interface LocatedSourceDocumentReference {
   reference: SourceDocumentReference
   identityRange: SourceDocumentReference['range']
 }
@@ -79,7 +79,10 @@ export function typeReferenceHighlights(
   })
 }
 
-function collectSourceDocumentReferences(
+// Собирает все document references Source по AST и правилам DSL.
+// Единственный анализатор ссылок: его используют навигация редактора,
+// квалификация документов общих модулей и план переноса в модуль.
+export function collectSourceDocumentReferences(
   source: string,
   rules: SourceDocumentReferenceRules,
 ): LocatedSourceDocumentReference[] {
@@ -119,7 +122,7 @@ export function resolveTypedSourceDocumentReference(
   return resolveSourceDocumentReference(context, typedReferenceRules(rules))
 }
 
-function typedReferenceRules(
+export function typedReferenceRules(
   rules: SourceDocumentReferenceRules = {},
 ): SourceDocumentReferenceRules {
   return {
