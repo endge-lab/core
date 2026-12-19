@@ -5,8 +5,9 @@ import type {
   SourceLanguageStrategy,
   SourceLanguageValidationResult,
 } from '@/features/core/modules/source/domain/types/source-engine.types'
-
+import { Endge } from '@/features/core/kernel/endge'
 import { compileCompositionSource } from '@/features/core/modules/source/services/compilers/composition-source-compile'
+
 import {
   compositionSourceI18nHints,
   compositionSourceI18nReferenceAt,
@@ -14,6 +15,7 @@ import {
 import { normalizeCompositionSourceTypeReferences } from '@/features/core/modules/source/services/composition-source-normalize'
 import { resolveTypedSourceDocumentReference, typedSourceTypeReferenceHighlights } from '@/features/core/modules/source/services/source-document-reference'
 import { createTypeScriptLikeSourceSyntax } from '@/features/core/modules/source/services/source-language-syntax'
+import { COMPOSITION_REFERENCE_RULES } from '@/features/core/modules/source/services/source-reference-rules'
 import { VALUE_EXPRESSION_COMPLETIONS, VALUE_EXPRESSION_FUNCTION_NAMES, VALUE_EXPRESSION_METHOD_NAMES } from '@/features/core/modules/source/services/value-expression-language'
 import { COMPOSITION_DEFAULT_SOURCE } from '@/features/core/modules/source/templates/composition.default.source'
 
@@ -194,29 +196,11 @@ export class CompositionSourceLanguageStrategy implements SourceLanguageStrategy
   }
 
   public completions(_context: SourceLanguageContext): SourceLanguageCompletion[] {
-    return [...COMPOSITION_COMPLETIONS, ...VALUE_EXPRESSION_COMPLETIONS]
+    return [...COMPOSITION_COMPLETIONS, ...VALUE_EXPRESSION_COMPLETIONS, ...sharedModuleCompletions()]
   }
 
   public resolveReference(context: SourceLanguageContext) {
-    return resolveTypedSourceDocumentReference(context, {
-      functions: {
-        component: 'component',
-        composition: 'composition',
-        filter: 'filter',
-        filterView: 'filter',
-        i18n: 'i18n-bundles',
-        mock: 'mock',
-        query: 'query',
-        stream: 'stream',
-        store: 'store',
-        style: 'style',
-        vocab: 'vocabs',
-      },
-      methods: {
-        component: 'component',
-        dataView: 'data-view',
-      },
-    }) ?? compositionSourceI18nReferenceAt(context)
+    return resolveTypedSourceDocumentReference(context, COMPOSITION_REFERENCE_RULES) ?? compositionSourceI18nReferenceAt(context)
   }
 
   public semanticHighlights(context: SourceLanguageContext) {
@@ -226,4 +210,24 @@ export class CompositionSourceLanguageStrategy implements SourceLanguageStrategy
   public inlineHints(context: SourceLanguageContext) {
     return compositionSourceI18nHints(context)
   }
+}
+
+// Exports of shared modules connected to the workspace: resources and public documents.
+function sharedModuleCompletions(): SourceLanguageCompletion[] {
+  const registry = Endge.domain.sharedModules
+  const result: SourceLanguageCompletion[] = []
+  for (const module of registry.list()) {
+    for (const resource of module.resources) {
+      result.push({ label: `resource('${module.identity}:${resource.id}')`, kind: 'function', insertText: `resource('${module.identity}:${resource.id}')`, detail: `${resource.contract} · ${module.name}`, documentation: resource.label })
+    }
+    for (const [collection, call] of [['compositions', 'composition'], ['queries', 'query'], ['components', 'component'], ['stores', 'store'], ['types', 'type']] as const) {
+      for (const document of module.documents[collection] ?? []) {
+        if (document.exported === true) {
+          const reference = `${module.identity}:${String(document.identity)}`
+          result.push({ label: `${call}('${reference}')`, kind: 'function', insertText: `${call}('${reference}')`, detail: `${collection} · ${module.name}` })
+        }
+      }
+    }
+  }
+  return result
 }

@@ -36,7 +36,7 @@ import { DIAGNOSTICS_SHORTCUT_OPERATIONS } from '@/features/core/modules/diagnos
 import { normalizeComponentSFCInteractionKeyboardCondition, normalizeComponentSFCInteractionTriggerActivation, normalizeComponentSFCInteractionTriggers } from '@/features/core/modules/domain/component/component-sfc-edit-trigger'
 import { DEFAULT_ENDGE_SFC_EDITING_CONFIGURATION } from '@/features/core/modules/domain/component/sfc-editing.config'
 import { isEndgeSFCRendererTag } from '@/features/core/modules/domain/types/component/sfc/renderer-tags'
-import { isModuleReference, isModuleRendererId, isTimelinePresetName } from '@/features/core/modules/runtime/module/module-reference'
+import { isModuleReference, isModuleRendererId, isTimelinePresetName, parseModuleResourceReference } from '@/features/core/modules/runtime/module/module-reference'
 
 const LEGACY_SFC_ADAPTER_IDS: Readonly<Record<string, string>> = {
   'native-vue': 'vue-native',
@@ -157,6 +157,13 @@ function normalizeTimelinePresets(input: unknown): EndgeConfiguration['timelineP
   }
   const names = new Set<string>()
   return input.map((item) => {
+    if (isRecord(item) && typeof item.resource === 'string' && isTimelinePresetName(item.name) && !names.has(item.name)) {
+      if (!parseModuleResourceReference(item.resource)) {
+        throw new TypeError('[EndgeConfiguration] Invalid shared Timeline preset resource')
+      }
+      names.add(item.name)
+      return { name: item.name, resource: item.resource }
+    }
     if (!isRecord(item) || !isTimelinePresetName(item.name)
       || typeof item.identity !== 'string' || typeof item.version !== 'string'
       || !isModuleReference(item.identity, item.version) || names.has(item.name)) {
@@ -176,6 +183,13 @@ function normalizeDefaultRenderers(input: unknown): EndgeConfiguration['defaultR
   }
   const renderers: NonNullable<EndgeConfiguration['defaultRenderers']> = {}
   for (const [tag, entry] of Object.entries(input)) {
+    if (isEndgeSFCRendererTag(tag) && isRecord(entry) && typeof entry.resource === 'string') {
+      if (!parseModuleResourceReference(entry.resource)) {
+        throw new Error(`[EndgeConfiguration] invalid shared renderer resource for "${tag}"`)
+      }
+      renderers[tag] = { resource: entry.resource }
+      continue
+    }
     if (!isEndgeSFCRendererTag(tag) || !isRecord(entry) || typeof entry.identity !== 'string' || typeof entry.version !== 'string'
       || !isModuleReference(entry.identity, entry.version) || !isModuleRendererId(entry.rendererId)) {
       throw new Error(`[EndgeConfiguration] invalid renderer reference for "${tag}"`)

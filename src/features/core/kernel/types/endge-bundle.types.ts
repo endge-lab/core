@@ -12,9 +12,37 @@ export interface DeliveryModule {
   css?: string
 }
 
+// Exported shared module resource embedded into an autonomous bundle.
+export interface DeliverySharedResource {
+  reference: string
+  kind: 'renderer' | 'timeline-preset'
+  contract: string
+  label: string
+  entrypoint?: string
+  definition?: Record<string, unknown>
+  artifact?: string
+}
+
+// Indivisible code artifact (by SHA-256 of its ZIP); stored once per bundle.
+export interface DeliverySharedArtifact {
+  sha256: string
+  js: string
+  css?: string
+}
+
+// Why an item is part of the delivery.
+export interface DeliveryReportEntry {
+  item: string
+  kind: 'module' | 'resource' | 'artifact'
+  reason: string
+}
+
 export interface BundleDelivery {
   variants: ExecutionBundle[]
   modules?: DeliveryModule[]
+  sharedResources?: DeliverySharedResource[]
+  sharedArtifacts?: DeliverySharedArtifact[]
+  report?: DeliveryReportEntry[]
 }
 
 // Один контракт для сборки, записи и продолжения записи; codec не владеет состоянием.

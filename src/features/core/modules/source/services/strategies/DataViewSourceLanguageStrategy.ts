@@ -5,10 +5,11 @@ import type {
   SourceLanguageStrategy,
   SourceLanguageValidationResult,
 } from '@/features/core/modules/source/domain/types/source-engine.types'
-
 import { compileDataViewSource } from '@/features/core/modules/source/services/compilers/data-view-source-compile'
+
 import { resolveTypedSourceDocumentReference, typedSourceTypeReferenceHighlights } from '@/features/core/modules/source/services/source-document-reference'
 import { createTypeScriptLikeSourceSyntax } from '@/features/core/modules/source/services/source-language-syntax'
+import { DATA_VIEW_REFERENCE_RULES } from '@/features/core/modules/source/services/source-reference-rules'
 import { VALUE_EXPRESSION_COMPLETIONS, VALUE_EXPRESSION_FUNCTION_NAMES, VALUE_EXPRESSION_METHOD_NAMES } from '@/features/core/modules/source/services/value-expression-language'
 import { DATA_VIEW_DEFAULT_SOURCE } from '@/features/core/modules/source/templates/data-view.default.source'
 
@@ -176,16 +177,7 @@ export class DataViewSourceLanguageStrategy implements SourceLanguageStrategy {
   }
 
   public resolveReference(context: SourceLanguageContext) {
-    return resolveTypedSourceDocumentReference(context, {
-      functions: {
-        converter: 'converter',
-        dataView: 'data-view',
-      },
-      methods: {
-        convert: 'converter',
-        dataView: 'data-view',
-      },
-    })
+    return resolveTypedSourceDocumentReference(context, DATA_VIEW_REFERENCE_RULES)
   }
 
   public semanticHighlights(context: SourceLanguageContext) {

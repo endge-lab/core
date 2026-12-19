@@ -8,14 +8,16 @@ import type { RuntimeControlOperation, RuntimeControlTarget, RuntimeInspectionSn
 import type { RuntimeRenderInspection } from '@/features/core/modules/runtime/domain/runtime-render-inspection.types'
 import type { AnyRuntimeHost, AnyRuntimeStrategy } from '@/features/core/modules/runtime/domain/runtime-strategy.types'
 import type { EndgeRuntimeRaphSnapshot, EndgeRuntimeSnapshot, RuntimeExecutableModel } from '@/features/core/modules/runtime/domain/runtime.types'
-
+import type { ModuleReference } from '@/features/core/modules/runtime/module/module-reference'
 import type { RuntimeAppScopeOptions } from '@/features/core/modules/runtime/RuntimeAppScope'
-
 import type { CompositionProgramPayload } from '@/features/core/modules/source/domain/types/composition-source.types'
 import type { EndgeDataMode } from '@/features/core/modules/workspace/domain/workspace.types'
+
 import { Raph, RaphNode } from '@raphy-js/raph'
+
 import { STORAGE_VARS_KEY } from '@/features/core/kernel/config/kernel.config'
 import { Endge } from '@/features/core/kernel/endge'
+import { isSharedResourceSelection } from '@/features/core/modules/configuration/domain/types/configuration.type'
 import { serializeDiagnosticsJson } from '@/features/core/modules/diagnostics/domain/diagnostics-snapshot'
 import { EndgeRuntimeScopes_Module } from '@/features/core/modules/runtime/EndgeRuntimeScopes_Module'
 import { EndgeComposition } from '@/features/core/modules/runtime/execution/endge-composition'
@@ -24,8 +26,9 @@ import { EndgeQuery } from '@/features/core/modules/runtime/execution/endge-quer
 import { EndgeSimulation } from '@/features/core/modules/runtime/execution/endge-simulation'
 import { RuntimeBoundaryUpdatePhase } from '@/features/core/modules/runtime/helpers/raph-phases/runtime-boundary-update-phase'
 import { RuntimeNodeUpdatePhase } from '@/features/core/modules/runtime/helpers/raph-phases/runtime-node-update-phase'
-import { WORKSPACE_MODULE_ATTACHMENT_PREFIX, workspaceModuleAttachment } from '@/features/core/modules/runtime/module/module-artifact'
+import { moduleResourceAttachment, WORKSPACE_MODULE_ATTACHMENT_PREFIX, workspaceModuleAttachment } from '@/features/core/modules/runtime/module/module-artifact'
 import { RuntimeModules } from '@/features/core/modules/runtime/module/RuntimeModules'
+import { resolveSharedResourceReference } from '@/features/core/modules/runtime/module/shared-resource-runtime'
 import { EndgeOperations_Module } from '@/features/core/modules/runtime/operation/EndgeOperations_Module'
 import { RuntimeAppScope } from '@/features/core/modules/runtime/RuntimeAppScope'
 import { RuntimeHostRegistry } from '@/features/core/modules/runtime/RuntimeHostRegistry'
@@ -1146,7 +1149,25 @@ export class EndgeRuntime_Module extends EndgeModule<EndgeBootContext> {
     }
     const { defaultRenderers, timelinePresets } = Endge.configuration.current
     const references = [...Object.values(defaultRenderers ?? {}), ...timelinePresets ?? []]
-    const desired = new Map(references.map(reference => [workspaceModuleAttachment(reference), reference]))
+    const desired = new Map<string, ModuleReference>()
+    for (const reference of references) {
+      if (isSharedResourceSelection(reference)) {
+        // Workspace default of a connected shared module resource. Its implementation
+        // follows the published commit of the module; unavailable resources are skipped
+        // here and reported by the compiler and settings diagnostics.
+        try {
+          desired.set(`${WORKSPACE_MODULE_ATTACHMENT_PREFIX}${moduleResourceAttachment(reference.resource)}`, await resolveSharedResourceReference(reference.resource))
+        }
+        catch {
+          continue
+        }
+        continue
+      }
+      desired.set(workspaceModuleAttachment(reference), reference)
+    }
+    if (generation !== this._generation) {
+      return
+    }
     await this.modules.reconcile(scope, WORKSPACE_MODULE_ATTACHMENT_PREFIX, desired)
   }
 

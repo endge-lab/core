@@ -53,10 +53,22 @@ type CompositionModuleResourceDescriptor = CompositionResourceDescriptorBase & M
   }
 }
 
+// `name: resource('module:export')`: named shared module resource of a scope.
+export type CompositionSharedResourceDescriptor = CompositionResourceDescriptorBase & {
+  kind: 'module-resource'
+  // Selected `module:export` for the build context.
+  reference: string
+  contextSwitch?: {
+    default: string | null
+    cases: Array<{ when: Readonly<Record<string, string>>, reference: string | null }>
+  }
+}
+
 export type CompositionResourceDescriptor
   = | CompositionSourceAssetResourceDescriptor
     | CompositionOperationHistoryResourceDescriptor
     | CompositionModuleResourceDescriptor
+    | CompositionSharedResourceDescriptor
 
 export interface OperationHistoryShortcutDescriptor {
   command: 'undo' | 'redo'
@@ -189,6 +201,9 @@ export interface CompositionRuntimeDescriptor {
   controls?: Record<string, FilterViewControlDefinition>
   componentIdentity?: string
   renderers?: Partial<Record<EndgeSFCRendererTag, string>>
+  // Every statically possible renderer selection per tag (all contextSwitch branches),
+  // used only for validation; stripped from execution bundles.
+  rendererVariants?: Partial<Record<EndgeSFCRendererTag, string[]>>
   persistKey?: string
   props: Record<string, CompositionBindingValue>
   // Локальный data alias child -> data alias owner Composition.

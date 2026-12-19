@@ -75,5 +75,12 @@ export function createLocalModuleLoader(
 }
 
 export function moduleReferenceKey(reference: Readonly<ModuleReference>): string {
-  return `${reference.identity}@${reference.version}`
+  return reference.resource
+    ? `${reference.identity}@${reference.version}#${reference.resource}`
+    : `${reference.identity}@${reference.version}`
+}
+
+/** Attachment name of a shared module resource inside a runtime scope. */
+export function moduleResourceAttachment(reference: string): string {
+  return `@${reference}`
 }

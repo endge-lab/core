@@ -47,6 +47,8 @@ export interface EndgeBootContext extends EndgeFederationContext {
   mode?: EndgeBootMode
 
   moduleLoader?: ModuleArtifactLoader
+  // Shared module resources embedded into an autonomous delivery bundle.
+  sharedModules?: import('@/features/core/modules/domain/shared-modules/shared-modules').EndgeLiveSharedModule[]
   deliveryProgram?: ExecutionBundle
   // Источник получения доменных данных
   dataProvider?: EndgeDataProvider

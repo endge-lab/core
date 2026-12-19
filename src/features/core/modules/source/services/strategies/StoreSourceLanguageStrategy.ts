@@ -1,8 +1,9 @@
 import type { SourceKind, SourceLanguageCompletion, SourceLanguageContext, SourceLanguageStrategy, SourceLanguageValidationResult } from '@/features/core/modules/source/domain/types/source-engine.types'
-
 import { compileStoreSource } from '@/features/core/modules/source/services/compilers/store-source-compile'
+
 import { resolveTypedSourceDocumentReference, typedSourceTypeReferenceHighlights } from '@/features/core/modules/source/services/source-document-reference'
 import { createTypeScriptLikeSourceSyntax } from '@/features/core/modules/source/services/source-language-syntax'
+import { STORE_REFERENCE_RULES } from '@/features/core/modules/source/services/source-reference-rules'
 import { VALUE_EXPRESSION_COMPLETIONS, VALUE_EXPRESSION_FUNCTION_NAMES, VALUE_EXPRESSION_METHOD_NAMES } from '@/features/core/modules/source/services/value-expression-language'
 import { STORE_DEFAULT_SOURCE } from '@/features/core/modules/source/templates/store.default.source'
 
@@ -69,17 +70,7 @@ export class StoreSourceLanguageStrategy implements SourceLanguageStrategy {
   }
 
   public resolveReference(context: SourceLanguageContext) {
-    return resolveTypedSourceDocumentReference(context, {
-      functions: {
-        converter: 'converter',
-        dataView: 'data-view',
-        mock: 'mock',
-      },
-      methods: {
-        convert: 'converter',
-        dataView: 'data-view',
-      },
-    })
+    return resolveTypedSourceDocumentReference(context, STORE_REFERENCE_RULES)
   }
 
   public semanticHighlights(context: SourceLanguageContext) {

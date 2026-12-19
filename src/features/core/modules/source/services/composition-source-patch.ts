@@ -187,6 +187,10 @@ function getOperationSection(operation: CompositionSourcePatchOperation): Compos
 }
 
 function printOperationExpression(operation: CompositionSourcePatchOperation): string {
+  // resource('module:export'): stable reference to an exported shared module resource.
+  if (operation.type === 'add-resource' && operation.kind === 'module-resource') {
+    return `resource(${quote(operation.identity ?? '')})`
+  }
   if (operation.type === 'add-resource' && operation.kind === 'module') {
     return `module(${quote(operation.identity ?? '')}, ${quote(operation.version ?? '')})`
   }

@@ -5,10 +5,11 @@ import type {
   SourceLanguageStrategy,
   SourceLanguageValidationResult,
 } from '@/features/core/modules/source/domain/types/source-engine.types'
-
 import { compileComputation } from '@/features/core/modules/compiler/services/computation/computation-compile'
+
 import { resolveTypedSourceDocumentReference, typedSourceTypeReferenceHighlights } from '@/features/core/modules/source/services/source-document-reference'
 import { createTypeScriptLikeSourceSyntax } from '@/features/core/modules/source/services/source-language-syntax'
+import { COMPUTATION_REFERENCE_RULES } from '@/features/core/modules/source/services/source-reference-rules'
 import {
   VALUE_EXPRESSION_COMPLETIONS,
   VALUE_EXPRESSION_FUNCTION_NAMES,
@@ -54,11 +55,7 @@ export class ComputationSourceLanguageStrategy implements SourceLanguageStrategy
   }
 
   public resolveReference(context: SourceLanguageContext) {
-    return resolveTypedSourceDocumentReference(context, {
-      functions: {
-        computation: 'computation',
-      },
-    })
+    return resolveTypedSourceDocumentReference(context, COMPUTATION_REFERENCE_RULES)
   }
 
   public semanticHighlights(context: SourceLanguageContext) {

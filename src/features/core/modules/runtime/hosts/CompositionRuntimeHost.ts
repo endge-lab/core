@@ -26,15 +26,18 @@ import type {
   CompositionRuntimePublicationConnection,
   OperationHistoryShortcutDescriptor,
 } from '@/features/core/modules/source/domain/types/composition-source.types'
-
 import type { StreamEventEnvelope } from '@/features/core/modules/source/domain/types/stream-source.types'
-
 import type { StoreMutationPlan } from '@/features/core/modules/source/domain/types/update-source.types'
 import { collectionByKey, filterByKey, full, Raph, RaphNode } from '@raphy-js/raph'
+
 import { Endge } from '@/features/core/kernel/endge'
+
 import { normalizeComponentSFCInteractionTriggers } from '@/features/core/modules/domain/component/component-sfc-edit-trigger'
 import { buildCompositionI18nCatalogs, cloneI18nRuntimeCatalog } from '@/features/core/modules/i18n/services/i18n-catalog'
 import { FilterViewRuntimeHost as EndgeFilterViewRuntimeHost } from '@/features/core/modules/runtime/hosts/FilterViewRuntimeHost'
+import { moduleResourceAttachment } from '@/features/core/modules/runtime/module/module-artifact'
+import { parseModuleResourceSelection } from '@/features/core/modules/runtime/module/module-reference'
+import { resolveSharedResourceReference, scopeRendererResources } from '@/features/core/modules/runtime/module/shared-resource-runtime'
 import { OperationHistory } from '@/features/core/modules/runtime/operation/operation-history'
 import { RuntimeHostBase } from '@/features/core/modules/runtime/RuntimeHostBase'
 import { RuntimeScope } from '@/features/core/modules/runtime/RuntimeScope'
@@ -477,6 +480,17 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
         await Endge.runtime.modules.attach(scope, resource.name, resource)
         assertCurrent()
       }
+      // Named shared resource: only the selected resource of this scope is loaded.
+      if (resource?.kind === 'module-resource') {
+        await Endge.runtime.modules.attach(scope, resource.name, await resolveSharedResourceReference(resource.reference))
+        assertCurrent()
+      }
+    }
+    // resource('module:export') assigned directly in withRenderers is loaded in
+    // the scope of its component and released with that scope.
+    for (const reference of scopeRendererResources(descriptor, payload)) {
+      await Endge.runtime.modules.attach(scope, moduleResourceAttachment(reference), await resolveSharedResourceReference(reference))
+      assertCurrent()
     }
 
     Endge.styles.transaction(() => {
@@ -624,7 +638,8 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
     const independent = Boolean(payload
       && !payload.data.some(data => data.kind === 'store' && data.resolution !== 'isolated'
         && ancestorStores.has(storeProviderKey(data.identity, data.slot)))
-      && !payload.resources.some(resource => resource.kind === 'module')
+      && !payload.resources.some(resource => resource.kind === 'module' || resource.kind === 'module-resource')
+      && !payload.runtimes.some(runtime => Object.values(runtime.renderers ?? {}).some(value => parseModuleResourceSelection(value)))
       && payload.runtimes.every(runtime => runtime.kind !== 'controller' && runtime.kind !== 'stream'
         && (runtime.kind !== 'composition' || this._canMountInParallel(runtime.identity, ancestorStores, checked))))
     checked.set(identity, independent)

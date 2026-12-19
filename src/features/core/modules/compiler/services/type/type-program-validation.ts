@@ -157,8 +157,13 @@ export function validateTypeExpressionUsage(
 
 // Именованные ссылки реестра для индексации зависимостей Type Program.
 export function collectTypeExpressionReferences(expression: string | null | undefined): Set<string> {
-  const value = String(expression ?? '').trim()
   const result = new Set<string>()
+  // Shared module types use the stable `module-identity:Type` reference; collect
+  // them first and blank them out so the module segment is not tokenized.
+  const value = String(expression ?? '').trim().replace(/\b[a-z0-9]+(?:-[a-z0-9]+)*:[A-Z_$][\w$]*/g, (reference) => {
+    result.add(reference)
+    return ' '.repeat(reference.length)
+  })
   for (const match of value.matchAll(/\b[A-Z_$][\w$]*\b/gi)) {
     const token = match[0]
     const tail = value.slice((match.index ?? 0) + token.length)
