@@ -1593,15 +1593,41 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
   }
 
   /**
-   * Сравнивает inputs без повторного parser/compiler вызова и hash большого Source на каждой строке UI.
+   * Сравнивает inputs без повторного parser/compiler вызова, аллокаций и hash большого Source на каждой строке UI.
    */
   private _createFreshnessCheck(entity: unknown, artifact: ProgramArtifact): () => boolean {
-    const input = this._toStableSource(entity) as Record<string, unknown>
-    const expected = Object.entries(input).map(([key, value]) => ({
-      key,
-      value,
-      serialized: value != null && typeof value === 'object' ? JSON.stringify(value) : undefined,
-    }))
+    const expectedShort = isShortStableSourceEntity(entity)
+    const raw = entity as any
+    const expectedId = raw?.id ?? null
+    const expectedIdentity = raw?.identity ?? null
+    const expectedName = raw?.name ?? null
+    const expectedSource = raw?.source ?? null
+    const expectedSourceVersion = raw?.sourceVersion ?? null
+    const expectedType = expectedShort ? undefined : (raw?.type ?? null)
+    const expectedKind = expectedShort ? undefined : (raw?.kind ?? null)
+    const expectedTag = expectedShort ? undefined : (raw?.tag ?? null)
+    const expectedDefinition = expectedShort ? undefined : (raw?.definition ?? null)
+    const expectedDefinitionJson = expectedDefinition != null && typeof expectedDefinition === 'object'
+      ? JSON.stringify(expectedDefinition)
+      : undefined
+    const expectedUpdatedAt = expectedShort ? undefined : (raw?.updatedAt ?? null)
+    const expectedUpdatedAtTime = expectedUpdatedAt instanceof Date && !Number.isNaN(expectedUpdatedAt.getTime())
+      ? expectedUpdatedAt.getTime()
+      : undefined
+    const expectedUpdatedAtIso = expectedUpdatedAtTime !== undefined
+      ? expectedUpdatedAt.toISOString()
+      : undefined
+    const expectedUpdatedAtJson = expectedUpdatedAtTime === undefined
+      && expectedUpdatedAt != null
+      && typeof expectedUpdatedAt === 'object'
+      ? JSON.stringify(expectedUpdatedAt)
+      : undefined
+    const expectedUserMetadata = expectedShort
+      ? undefined
+      : (entity instanceof RStyle ? (raw?.meta?.user ?? null) : undefined)
+    const expectedUserMetadataJson = expectedUserMetadata != null && typeof expectedUserMetadata === 'object'
+      ? JSON.stringify(expectedUserMetadata)
+      : undefined
     const persisted = this._resolveArtifactEntity(artifact.ref) != null
     const contextHash = artifact.contextHash
     return () => {
@@ -1609,14 +1635,59 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
         || Endge.configuration.buildContext.contextHash !== contextHash) {
         return false
       }
-      const current = this._resolveArtifactEntity(artifact.ref) ?? (persisted ? null : entity)
+      const current = (this._resolveArtifactEntity(artifact.ref) ?? (persisted ? null : entity)) as any
       if (!current) {
         return false
       }
-      const source = this._toStableSource(current) as Record<string, unknown>
-      return expected.every(({ key, value, serialized }) => serialized === undefined
-        ? Object.is(source[key], value)
-        : JSON.stringify(source[key]) === serialized)
+      if (
+        !Object.is(current.id ?? null, expectedId)
+        || !Object.is(current.identity ?? null, expectedIdentity)
+        || !Object.is(current.name ?? null, expectedName)
+        || !Object.is(current.source ?? null, expectedSource)
+        || !Object.is(current.sourceVersion ?? null, expectedSourceVersion)
+      ) {
+        return false
+      }
+      if (expectedShort) {
+        return true
+      }
+      if (isShortStableSourceEntity(current)) {
+        return false
+      }
+      if (
+        !Object.is(current.type ?? null, expectedType)
+        || !Object.is(current.kind ?? null, expectedKind)
+        || !Object.is(current.tag ?? null, expectedTag)
+      ) {
+        return false
+      }
+      const currentDefinition = current.definition ?? null
+      if (expectedDefinitionJson !== undefined
+        ? JSON.stringify(currentDefinition) !== expectedDefinitionJson
+        : !Object.is(currentDefinition, expectedDefinition)) {
+        return false
+      }
+      const currentUpdatedAt = current.updatedAt ?? null
+      if (expectedUpdatedAtTime !== undefined) {
+        const matchesDate = currentUpdatedAt instanceof Date
+          ? currentUpdatedAt.getTime() === expectedUpdatedAtTime
+          : typeof currentUpdatedAt === 'string' && currentUpdatedAt === expectedUpdatedAtIso
+        if (!matchesDate) {
+          return false
+        }
+      }
+      else if (expectedUpdatedAtJson !== undefined
+        ? JSON.stringify(currentUpdatedAt) !== expectedUpdatedAtJson
+        : !Object.is(currentUpdatedAt, expectedUpdatedAt)) {
+        return false
+      }
+      const currentUserMetadata = current instanceof RStyle ? (current.meta?.user ?? null) : undefined
+      if (expectedUserMetadataJson !== undefined
+        ? JSON.stringify(currentUserMetadata) !== expectedUserMetadataJson
+        : !Object.is(currentUserMetadata, expectedUserMetadata)) {
+        return false
+      }
+      return true
     }
   }
 
@@ -4149,6 +4220,13 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
     }
     return Math.abs(hash).toString(36)
   }
+}
+
+function isShortStableSourceEntity(entity: unknown): boolean {
+  return entity instanceof RQuery
+    || entity instanceof RDataView
+    || entity instanceof RFilter
+    || entity instanceof RComposition
 }
 
 function collectLocalTypeDeclarations(source: string): Set<string> {

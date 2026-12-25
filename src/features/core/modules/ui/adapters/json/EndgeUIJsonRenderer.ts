@@ -14,8 +14,9 @@ import type {
   ComponentSFCEventRuntimeSource,
   ComponentSFCRequiredPortBinding,
 } from '@/features/core/modules/domain/types/component/sfc/ports.types'
-import type { ComponentSFCProgramPayload } from '@/features/core/modules/program/domain/types/program.types'
+import type { ComponentSFCProgramPayload, ProgramArtifact } from '@/features/core/modules/program/domain/types/program.types'
 import type { ComponentSFCRenderPort } from '@/features/core/modules/runtime/domain/component-sfc-render-port.types'
+import type { RuntimeArtifactReader } from '@/features/core/modules/runtime/domain/runtime-host.types'
 import type { EndgeStyleMatchNode, EndgeStyleSheetArtifact } from '@/features/core/modules/styles/domain/types/style.types'
 import type {
   EndgeUIEditableState,
@@ -67,6 +68,7 @@ interface RenderContext {
   styleOwnerScopeId?: string
   styleParent?: EndgeStyleMatchNode
   runtimeScopeIds: string[]
+  artifactCache: WeakMap<RuntimeArtifactReader, Map<string, ProgramArtifact<ComponentSFCProgramPayload> | null>>
 }
 
 export interface EndgeUIJsonRenderOptions {
@@ -152,6 +154,7 @@ export class EndgeUIJsonRenderer {
       styleArtifacts,
       styleOwnerScopeId: ir.style?.scopeId,
       runtimeScopeIds,
+      artifactCache: new WeakMap(),
     }
     context.locals = this._evaluatePortLocals(ir, context)
     return context
@@ -511,7 +514,16 @@ export class EndgeUIJsonRenderer {
       return
     }
     const artifacts = context.host.getArtifactReader() ?? Endge.program
-    const artifact = artifacts.getArtifact<ComponentSFCProgramPayload>('component-sfc', identity)
+    let readerCache = context.artifactCache.get(artifacts)
+    if (!readerCache) {
+      readerCache = new Map()
+      context.artifactCache.set(artifacts, readerCache)
+    }
+    let artifact = readerCache.get(identity)
+    if (artifact === undefined) {
+      artifact = artifacts.getArtifact<ComponentSFCProgramPayload>('component-sfc', identity)
+      readerCache.set(identity, artifact)
+    }
     const ir = (artifact?.payload as { ir?: RComponentSFC_IR } | undefined)?.ir
     if (!artifact || !ir || !artifact.capabilities.includes('renderable')) {
       markers.push({ code: 'endge-ui-component-missing', severity: 'error', message: `component:${identity} is not renderable` })
