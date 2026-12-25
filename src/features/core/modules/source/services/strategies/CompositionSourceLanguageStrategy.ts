@@ -30,6 +30,7 @@ const COMPOSITION_COMPLETIONS: SourceLanguageCompletion[] = [
   { label: 'defineComposition', kind: 'snippet', insertText: COMPOSITION_DEFAULT_SOURCE.trimEnd(), detail: 'Создать Composition source' },
   { label: 'metadata', kind: 'property', insertText: `metadata: {\n  'namespace.feature': {},\n},`, detail: 'Статическая metadata Composition' },
   { label: 'dataMode', kind: 'property', insertText: `dataMode: 'mock',`, detail: 'Override runtime data mode for this Composition subtree' },
+  { label: 'includeMocks', kind: 'property', insertText: `includeMocks: true,`, detail: 'Always deliver Mock data of the Composition tree, even in live mode' },
   { label: 'props', kind: 'property', insertText: `props: defineProps({\n  value: field('Object'),\n}),`, detail: 'Typed public Composition props' },
   { label: 'previewProps', kind: 'property', insertText: `previewProps: definePreviewProps({\n  propName: {},\n}),`, detail: 'Preview-only props: static JSON values or mock(identity)' },
   { label: 'mock', kind: 'function', insertText: `mock('identity')`, detail: 'RMock value for one preview prop' },
@@ -174,7 +175,7 @@ export class CompositionSourceLanguageStrategy implements SourceLanguageStrategy
       'withRenderers',
       ...VALUE_EXPRESSION_METHOD_NAMES,
     ],
-    properties: ['activateOn', 'cases', 'data', 'dataMode', 'default', 'hooks', 'key', 'metadata', 'outputs', 'previewProps', 'props', 'resources', 'runtimes', 'use', 'when'],
+    properties: ['activateOn', 'cases', 'data', 'dataMode', 'default', 'hooks', 'includeMocks', 'key', 'metadata', 'outputs', 'previewProps', 'props', 'resources', 'runtimes', 'use', 'when'],
   })
 
   public supports(sourceKind: SourceKind | string): boolean {

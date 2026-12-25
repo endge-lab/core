@@ -1574,6 +1574,19 @@ export class CompositionRuntimeHost extends RuntimeHostBase<'composition', Runti
       this._bridgePaths.add(basePath)
     }
 
+    // Ветка могла перейти в mock уже после запуска корня.
+    const mocks = descriptor.kind === 'composition'
+      ? Endge.mock.ensureForComposition(descriptor.identity, Endge.runtime.resolveDataMode(this))
+      : null
+    if (mocks) {
+      const scope = this._requireScope(descriptor.scopePath)
+      const generation = scope.generation
+      await mocks
+      if (scope.generation !== generation) {
+        throw new DOMException('Composition scope activation is no longer current.', 'AbortError')
+      }
+    }
+
     const child = Endge.runtime.execute(model, {
       parent: this,
       artifactReader: this.getArtifactReader() ?? undefined,

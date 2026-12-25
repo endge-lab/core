@@ -11,6 +11,14 @@ export class EndgeSimulation {
     if (!model) {
       throw new Error(`[Simulation] Документ "${identity}" отсутствует.`)
     }
+    const simulation = Endge.program.getSimulationArtifact(model.identity)?.payload
+    if (simulation?.target?.identity) {
+      const mode = options.forceMock ? 'mock' : simulation.dataMode
+      const mocks = Endge.mock.ensureForComposition(simulation.target.identity, mode, mode != null)
+      if (mocks) {
+        await mocks
+      }
+    }
     const host = await Endge.runtime.executeAsync(model, {
       artifactReader: options.artifactReader,
       persistence: 'disabled',

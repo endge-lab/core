@@ -58,6 +58,8 @@ export class EndgeDomainRepository_Module extends EndgeModule<EndgeBootContext> 
   private _domainProvider: EndgeDomainProvider | null = null
   private _domainETag: string | null = null
   private _documentServerState = new Map<string, EndgeDocumentServerState>()
+  // Незавершённые загрузки содержимого Mock по identity.
+  private readonly _mockContents = new Map<string, Promise<void>>()
   private _workspaceServerState: EndgeWorkspaceServerState | null = null
   private _capabilities: EndgeDomainRepositoryCapabilities = {
     provider: 'service-backend',
@@ -175,6 +177,50 @@ export class EndgeDomainRepository_Module extends EndgeModule<EndgeBootContext> 
     return this.loadSnapshot({ ...this._snapshotContext, signal: signal ?? this._snapshotContext.signal })
   }
 
+  /**
+   * Дополняет документы Mock содержимым, которое snapshot передал отложенно.
+   * Параллельные запросы одного документа используют общую загрузку.
+   */
+  public async loadMockContents(identities: readonly string[]): Promise<void> {
+    const assertCurrent = this._captureGeneration()
+    const missing = identities.filter(identity => !this._mockContents.has(identity))
+    if (missing.length > 0) {
+      const request = this._requestMockContents(missing)
+      const release = (): void => missing.forEach((identity) => {
+        if (this._mockContents.get(identity) === request) {
+          this._mockContents.delete(identity)
+        }
+      })
+      missing.forEach(identity => this._mockContents.set(identity, request))
+      request.then(release, release)
+    }
+    await Promise.all(new Set(identities.flatMap(identity => this._mockContents.get(identity) ?? [])))
+    assertCurrent()
+  }
+
+  private async _requestMockContents(identities: readonly string[]): Promise<void> {
+    const assertCurrent = this._captureGeneration()
+    const loader = this._snapshotContext?.mockContentLoader
+    if (!loader) {
+      throw new Error('[EndgeDomainRepository] mockContentLoader is required for deferred Mock documents')
+    }
+    const documents = new Map((await loader(identities, this._abortController.signal))
+      .map(document => [String(document.identity ?? ''), document]))
+    assertCurrent()
+    const absent = identities.filter(identity => typeof documents.get(identity)?.source !== 'string')
+    if (absent.length > 0) {
+      throw new Error(`[EndgeDomainRepository] Mock content is unavailable: ${absent.join(', ')}`)
+    }
+    for (const identity of identities) {
+      const mock = Endge.domain.getMock(identity)
+      // Документ мог обновиться, пока выполнялся запрос.
+      if (mock?.contentDeferred) {
+        mock.source = documents.get(identity)!.source as string
+        mock.contentDeferred = false
+      }
+    }
+  }
+
   public getLoadedSnapshot(): EndgeLiveDomainSnapshot | null {
     return this._loadedSnapshot
   }
@@ -202,6 +248,7 @@ export class EndgeDomainRepository_Module extends EndgeModule<EndgeBootContext> 
     this._domainETag = null
     this._workspaceServerState = null
     this._documentServerState.clear()
+    this._mockContents.clear()
   }
 
   public async isDocumentIdentityAvailable(

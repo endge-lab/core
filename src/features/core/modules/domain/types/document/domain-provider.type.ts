@@ -177,6 +177,12 @@ export interface EndgeDomainProvider {
   restoreFacetDocument?: (request: EndgeFacetDocumentMutationRequest) => Promise<EndgeFacetMutationResult>
 }
 
+// Возвращает документы Mock с содержимым; порядок и лишние документы не важны.
+export type EndgeMockContentLoader = (
+  identities: readonly string[],
+  signal?: AbortSignal,
+) => Promise<readonly Record<string, unknown>[]>
+
 export type EndgeDomainRepositoryProviderId = 'service-backend' | 'bundle' | 'plain'
 
 // Публичные возможности активного источника persisted domain.

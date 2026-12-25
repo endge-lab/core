@@ -32,6 +32,12 @@ export class RMock extends REntity {
   codeRef: string | null = null
 
   /**
+   * Источник передал документ без содержимого; его догружает Endge.mock перед чтением.
+   */
+  @Expose()
+  contentDeferred: boolean = false
+
+  /**
    * Создает доменную модель из portable plain source.
    */
   static fromPlain(json: any, storageMeta?: any): RMock {
@@ -44,6 +50,7 @@ export class RMock extends REntity {
     mock.contentSource = json?.contentSource === 'code-provider' ? 'code-provider' : 'document'
     mock.contentType = json?.contentType === 'text/plain' ? 'text/plain' : 'application/json'
     mock.source = typeof json?.source === 'string' ? json.source : '{}'
+    mock.contentDeferred = json?.contentDeferred === true && mock.contentSource === 'document'
     mock.codeRef = String(json?.codeRef ?? '').trim() || null
     mock.folderId = json?.folderId ?? relationToId(json?.folder) ?? null
     mock.applyManagement(json)
@@ -71,6 +78,7 @@ export class RMock extends REntity {
       contentType: this.contentType,
       source: this.source,
       codeRef: this.codeRef,
+      ...(this.contentDeferred ? { contentDeferred: true } : {}),
       folderId: this.folderId ?? null,
       meta: this.meta ?? {},
       active: this.active !== false,
@@ -98,7 +106,7 @@ export class RMock extends REntity {
       }
       return problems
     }
-    if (this.contentType === 'application/json') {
+    if (this.contentType === 'application/json' && !this.contentDeferred) {
       try {
         JSON.parse(this.source)
       }

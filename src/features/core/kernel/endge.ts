@@ -57,7 +57,7 @@ class EndgeCore extends EndgeFederation.define({
               theme: bundle.context.configuration.defaultTheme,
               timezone: bundle.context.configuration.defaultTimezone,
             },
-            runtimeDocuments: projectDeliveryDocuments(bundle, domain),
+            runtimeDocuments: projectDeliveryDocuments(bundle, domain, this.workspace.current.dataMode),
           }
         }))
       }

@@ -4,7 +4,7 @@ import type { EndgeBridgeBootOptions } from '@/features/core/modules/bridge/doma
 import type { EndgeCommandsBootOptions } from '@/features/core/modules/commands/types/command-executor.type'
 import type { EndgeWorkspaceStateOptions } from '@/features/core/modules/context/domain/workspace-state.types'
 import type { EndgeDomainBundle } from '@/features/core/modules/domain/types/document/domain-export.type'
-import type { EndgeDomainProvider } from '@/features/core/modules/domain/types/document/domain-provider.type'
+import type { EndgeDomainProvider, EndgeMockContentLoader } from '@/features/core/modules/domain/types/document/domain-provider.type'
 import type { ExecutionBundle } from '@/features/core/modules/program/domain/types/execution-bundle.types'
 import type { EndgeExecutionContext } from '@/features/core/modules/runtime/domain/execution-context.types'
 import type { ModuleArtifactLoader } from '@/features/core/modules/runtime/module/module-artifact'
@@ -79,6 +79,9 @@ export interface EndgeBootContext extends EndgeFederationContext {
 
   // Внешний источник live snapshot для default backend provider.
   domainProvider?: EndgeDomainProvider
+
+  // Догружает содержимое Mock, если snapshot передал документы без него.
+  mockContentLoader?: EndgeMockContentLoader
 
   // Переносимый read-only workspace snapshot для bundle provider.
   bundleSource?: EndgeDomainBundle

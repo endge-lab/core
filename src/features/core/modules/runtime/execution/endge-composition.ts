@@ -26,6 +26,11 @@ export class EndgeComposition {
       throw new Error(`[EndgeComposition] Composition "${normalizedIdentity}" has compile errors.`)
     }
 
+    const mocks = Endge.mock.ensureForComposition(normalizedIdentity)
+    if (mocks) {
+      await mocks
+    }
+
     const host = Endge.runtime.execute(model, {
       ...(options.id ? { id: options.id } : {}),
       persistence: 'disabled',

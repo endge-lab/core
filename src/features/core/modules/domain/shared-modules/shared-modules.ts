@@ -4,7 +4,7 @@ import type { ModuleReference } from '@/features/core/modules/runtime/module/mod
 import { parseQualifiedReference } from '@/features/core/modules/runtime/module/module-reference'
 import { rewriteSourceReferences } from '@/features/core/modules/source/services/source-reference-rules'
 
-// Published commit of a shared module as seen by a subscribed workspace.
+// Live state of a shared module as seen by a subscribed workspace (delivered documents only).
 export interface EndgeSharedModuleCommit {
   id: string
   sequence: number
@@ -112,7 +112,7 @@ async function sha256(text: string): Promise<string> {
 
 /**
  * Registry of shared modules connected to the loaded workspace. It owns the
- * connection status, published commits, exports and the owner of every
+ * connection status, the last commit reference, exports and the owner of every
  * materialized module document. A connected module only exposes exports; it
  * never activates runtime code by itself.
  */

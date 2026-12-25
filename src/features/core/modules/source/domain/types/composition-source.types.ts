@@ -311,6 +311,8 @@ export type CompositionPreviewProps = Record<string, CompositionPreviewPropValue
 export interface CompositionSourceDocument {
   // Локальный override режима данных; отсутствие значения наследует runtime ancestry.
   dataMode?: EndgeDataMode | null
+  // Всегда поставлять Mock-данные дерева; без поля решает режим его узлов.
+  includeMocks?: boolean
   activation: CompositionActivationDescriptor | null
   // Публичный props contract Composition.
   props: SourceFieldDefinition[]

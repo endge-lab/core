@@ -1,5 +1,5 @@
 import type { EndgeDomainBundle } from '../../domain/types/document/domain-export.type'
-import type { EndgeDomainProvider } from '../../domain/types/document/domain-provider.type'
+import type { EndgeDomainProvider, EndgeMockContentLoader } from '../../domain/types/document/domain-provider.type'
 import type { EndgeLiveDomainSnapshot } from '../../domain/types/document/domain-snapshot.type'
 
 export type EndgeDomainSource
@@ -8,13 +8,17 @@ export type EndgeDomainSource
     | { kind: 'bundle', workspaceIdentity: string, bundleURL: string }
 
 export type EndgeDomainLoadOptions
-  = | { dataProvider: 'default', domainProvider: EndgeDomainProvider }
-    | { dataProvider: 'bundle', bundleSource: EndgeDomainBundle }
+  = | { dataProvider: 'default', domainProvider: EndgeDomainProvider, mockContentLoader?: EndgeMockContentLoader }
+    | { dataProvider: 'bundle', bundleSource: EndgeDomainBundle, mockContentLoader?: EndgeMockContentLoader }
 
 export interface EndgeDomainLoadRequestOptions {
   resolveBootstrapToken?: () => Promise<string | null>
   signal?: AbortSignal
 }
+
+// Представление для исполнения: без архива и без содержимого Mock. Backend прежней
+// версии не знает параметр и отвечает полным snapshot, который тоже подходит.
+const APPLICATION_VIEW = 'view=application'
 
 const requiredDocumentCollections = [
   'folders',
@@ -47,26 +51,45 @@ export async function resolveEndgeDomainLoadOptions(
     return {
       dataProvider: 'default',
       domainProvider: createReadOnlyProvider(source, options.resolveBootstrapToken),
+      mockContentLoader: (identities, signal) => Promise.all(identities.map(async (identity): Promise<Record<string, unknown>> => {
+        const response = await requestBackend(source, `/api/v1/mocks/${encodeURIComponent(identity)}`, options.resolveBootstrapToken, signal)
+        return readDomainResponse(response, signal)
+      })),
     }
   }
 
-  const response = source.kind === 'release'
-    ? await requestBackend(
+  if (source.kind === 'release') {
+    // Отдельного чтения Mock у релиза нет: содержимое берётся из его полного snapshot.
+    const loadRelease = async (query: string, signal?: AbortSignal): Promise<EndgeDomainBundle> => readDomainBundle(
+      await requestBackend(
         source,
-        `/api/v1/releases/${encodeURIComponent(source.releaseIdentity)}/export`,
+        `/api/v1/releases/${encodeURIComponent(source.releaseIdentity)}/export${query}`,
         options.resolveBootstrapToken,
-        options.signal,
-      )
-    : await fetch(source.bundleURL, {
-        signal: options.signal,
-        headers: { Accept: 'application/json' },
-      })
-  const payload = await readDomainResponse(response, options.signal)
-  if (!isDomainBundle(payload, source.workspaceIdentity)) {
-    throw new Error('[Endge Domain] Source returned an invalid domain bundle')
+        signal,
+      ),
+      source.workspaceIdentity,
+      signal,
+    )
+    return {
+      dataProvider: 'bundle',
+      bundleSource: await loadRelease(`?${APPLICATION_VIEW}`, options.signal),
+      mockContentLoader: async (_identities, signal) => (await loadRelease('', signal)).documents.mocks as Record<string, unknown>[],
+    }
   }
 
-  return { dataProvider: 'bundle', bundleSource: payload }
+  const response = await fetch(source.bundleURL, {
+    signal: options.signal,
+    headers: { Accept: 'application/json' },
+  })
+  return { dataProvider: 'bundle', bundleSource: await readDomainBundle(response, source.workspaceIdentity, options.signal) }
+}
+
+async function readDomainBundle(response: Response, workspaceIdentity: string, signal?: AbortSignal): Promise<EndgeDomainBundle> {
+  const payload = await readDomainResponse(response, signal)
+  if (!isDomainBundle(payload, workspaceIdentity)) {
+    throw new Error('[Endge Domain] Source returned an invalid domain bundle')
+  }
+  return payload
 }
 
 function createReadOnlyProvider(
@@ -91,7 +114,7 @@ function createReadOnlyProvider(
         throw new Error('[Endge Domain] Requested workspace does not match configured workspace')
       }
 
-      const response = await requestBackend(source, '/api/v1/domain', resolveBootstrapToken, signal)
+      const response = await requestBackend(source, `/api/v1/domain?${APPLICATION_VIEW}`, resolveBootstrapToken, signal)
       const payload = await readDomainResponse(response, signal)
       if (!isLiveDomainSnapshot(payload, workspaceIdentity)) {
         throw new Error('[Endge Domain] Backend returned an invalid live workspace snapshot')
@@ -129,7 +152,7 @@ async function requestBackend(
   })
 }
 
-async function readDomainResponse(response: Response, signal?: AbortSignal): Promise<unknown> {
+async function readDomainResponse(response: Response, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const payload: unknown = await response.json().catch(() => null)
   signal?.throwIfAborted()
   if (!response.ok) {
