@@ -26,6 +26,7 @@ type CompositionDependencySection = 'data' | 'resources' | 'runtimes'
 const ROOT_SECTION_ORDER = [
   'metadata',
   'dataMode',
+  'includeMocks',
   'activateOn',
   'props',
   'previewProps',

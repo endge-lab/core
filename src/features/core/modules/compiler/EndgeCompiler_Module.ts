@@ -82,6 +82,7 @@ import { TABLE_EVENT_DEFINITIONS } from '@/features/core/modules/domain/types/co
 import { TIMELINE_NATIVE_EVENT_DEFINITIONS } from '@/features/core/modules/domain/types/component/sfc/timeline-runtime.types'
 import { collectI18nMessageKeys, compileI18nLocales } from '@/features/core/modules/i18n/services/i18n-catalog'
 import { createEmptyProgramMetadata } from '@/features/core/modules/program/domain/types/program-metadata.types'
+import { COMPOSITION_PREVIEW_ROLE } from '@/features/core/modules/program/tools/composition-mocks'
 import { compileTypeSource } from '@/features/core/modules/source/services/compilers/type-source-compile'
 import { resolveCompositionActivation, resolveScopeContentActivation } from '@/features/core/modules/source/services/composition-activation'
 import { inspectDocumentMetadata } from '@/features/core/modules/source/services/document-metadata'
@@ -1812,7 +1813,7 @@ export class EndgeCompiler_Module extends EndgeModule<EndgeBootContext> {
           entityType: 'mock-data',
           id: value.identity,
           identity: value.identity,
-          role: `composition-preview:${prop}`,
+          role: `${COMPOSITION_PREVIEW_ROLE}${prop}`,
         }]
       : [])
   }

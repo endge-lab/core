@@ -77,6 +77,7 @@ export function compileCompositionSource(
     validateRootProperties(definition, diagnostics)
     const metadata = compileProgramMetadataProperty(definition, diagnostics)
     const dataModeValue = propertyValue(definition, 'dataMode')
+    const includeMocksValue = propertyValue(definition, 'includeMocks')
     const activationValue = propertyValue(definition, 'activateOn')
     const propsValue = propertyValue(definition, 'props')
     const previewPropsValue = propertyValue(definition, 'previewProps')
@@ -86,6 +87,7 @@ export function compileCompositionSource(
     const hooksValue = propertyValue(definition, 'hooks')
     const outputsValue = propertyValue(definition, 'outputs')
     const dataMode = dataModeValue ? readDataMode(dataModeValue, diagnostics) : null
+    const includeMocks = includeMocksValue ? readIncludeMocks(includeMocksValue, diagnostics) : false
     const activation = activationValue ? readActivation(activationValue, diagnostics, 'activateOn') : null
     const dataNode = dataValue && t.isObjectExpression(dataValue) ? dataValue : null
     const resourcesNode = resourcesValue && t.isObjectExpression(resourcesValue) ? resourcesValue : null
@@ -175,7 +177,7 @@ export function compileCompositionSource(
     validateBindingReferences(props, data, allRuntimes, diagnostics)
     validateRuntimeCycles(allRuntimes, allHooks, diagnostics)
 
-    const document: CompositionSourceDocument = { dataMode, activation, props, previewProps, data, resources, scopes, runtimes, hooks, outputs }
+    const document: CompositionSourceDocument = { dataMode, ...(includeMocks ? { includeMocks } : {}), activation, props, previewProps, data, resources, scopes, runtimes, hooks, outputs }
     const hasErrors = diagnostics.some(item => item.severity === 'error')
     return {
       ast,
@@ -266,7 +268,7 @@ function validateRootProperties(node: t.ObjectExpression, diagnostics: Diagnosti
       continue
     }
     const name = propertyName(property.key)
-    if (name !== 'metadata' && name !== 'dataMode' && name !== 'activateOn' && name !== 'props' && name !== 'previewProps' && name !== 'data' && name !== 'resources' && name !== 'runtimes' && name !== 'hooks' && name !== 'outputs') {
+    if (name !== 'metadata' && name !== 'dataMode' && name !== 'includeMocks' && name !== 'activateOn' && name !== 'props' && name !== 'previewProps' && name !== 'data' && name !== 'resources' && name !== 'runtimes' && name !== 'hooks' && name !== 'outputs') {
       diagnostics.push(diagnostic('error', 'composition-source-property-unsupported', `Свойство "${name ?? ''}" не поддерживается Composition v1.`, name ?? 'defineComposition', property))
     }
   }
@@ -287,6 +289,22 @@ function readDataMode(
       value,
     ))
     return null
+  }
+  return value.value
+}
+
+// Читает статический признак обязательной поставки Mock-данных.
+function readIncludeMocks(raw: t.Expression, diagnostics: DiagnosticDraft[]): boolean {
+  const value = unwrapExpression(raw)
+  if (!t.isBooleanLiteral(value)) {
+    diagnostics.push(diagnostic(
+      'error',
+      'composition-source-include-mocks',
+      'includeMocks должен быть true или false.',
+      'includeMocks',
+      value,
+    ))
+    return false
   }
   return value.value
 }

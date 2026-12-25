@@ -626,6 +626,13 @@ export class EndgeVocabs_Module extends EndgeModule {
         this._markLoaded(cfg.identity, 'mock')
         return []
       }
+      if (options.dataMode === 'mock') {
+        const content = Endge.mock.ensureContents([cfg.mock!.identity])
+        if (content) {
+          await content
+          assertCurrent()
+        }
+      }
       const raw = options.dataMode === 'mock'
         ? this._resolveMockValue(cfg)
         : await this.loadRawVocab(cfg.identity, { throwOnError: true })

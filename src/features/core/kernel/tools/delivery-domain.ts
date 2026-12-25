@@ -1,7 +1,9 @@
 import type { EndgeDomainPlain } from '@/features/core/modules/domain/types/document/domain-export.type'
 import type { ExecutionBundle } from '@/features/core/modules/program/domain/types/execution-bundle.types'
 import type { ProgramArtifact } from '@/features/core/modules/program/domain/types/program.types'
+import type { EndgeDataMode } from '@/features/core/modules/workspace/domain/workspace.types'
 import { COLLECTION_TYPES } from '@/features/core/modules/compiler/tools/compiled-program-catalog'
+import { collectCompositionMocks } from '@/features/core/modules/program/tools/composition-mocks'
 
 const collections = {
   'mock-data': 'mocks',
@@ -35,11 +37,34 @@ function deliveryDocumentReferences(bundle: ExecutionBundle) {
   return references
 }
 
-export function projectDeliveryDocuments(bundle: ExecutionBundle, domain: EndgeDomainPlain): NonNullable<ExecutionBundle['runtimeDocuments']> {
-  return Object.fromEntries([...deliveryDocumentReferences(bundle)].map(([collection, identities]) => [
+// Mock-данные попадают в поставку, только если их требует дерево стартовой Composition.
+export function projectDeliveryDocuments(bundle: ExecutionBundle, domain: EndgeDomainPlain, workspaceDataMode: EndgeDataMode): NonNullable<ExecutionBundle['runtimeDocuments']> {
+  const references = deliveryDocumentReferences(bundle)
+  references.delete('mocks')
+  const mocks = collectDeliveryMocks(bundle, workspaceDataMode)
+  if (mocks.size > 0) {
+    references.set('mocks', mocks)
+  }
+  return Object.fromEntries([...references].map(([collection, identities]) => [
     collection,
     domain[collection].filter(document => isReferencedDocument(document, identities)),
   ]))
+}
+
+function collectDeliveryMocks(bundle: ExecutionBundle, workspaceDataMode: EndgeDataMode): Set<string> {
+  const artifacts = new Map<string, ProgramArtifact>()
+  for (const artifact of Object.values(bundle.artifacts)) {
+    artifacts.set(`${artifact.ref.entityType}:${artifact.ref.id}`, artifact)
+    artifacts.set(`${artifact.ref.entityType}:${artifact.ref.identity}`, artifact)
+  }
+  const root = artifacts.get(`composition:${bundle.catalog.workspace?.startupCompositionIdentity}`)
+  if (!root) {
+    return new Set()
+  }
+  const usage = collectCompositionMocks(root, workspaceDataMode, dependency =>
+    artifacts.get(`${dependency.entityType}:${dependency.identity ?? dependency.id}`)
+    ?? artifacts.get(`${dependency.entityType}:${dependency.id}`))
+  return new Set(usage.required ? usage.identities : [])
 }
 
 function isReferencedDocument(value: unknown, identities: ReadonlySet<string>): value is Record<string, unknown> {

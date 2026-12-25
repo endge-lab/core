@@ -5,8 +5,11 @@ import type {
   EndgeMockRegistration,
   EndgeMockSnapshot,
 } from '@/features/core/modules/mock/domain/types/mock-data.type'
+import type { ProgramArtifactRef } from '@/features/core/modules/program/domain/types/program.types'
+import type { EndgeDataMode } from '@/features/core/modules/workspace/domain/workspace.types'
 
 import { Endge } from '@/features/core/kernel/endge'
+import { collectCompositionMocks } from '@/features/core/modules/program/tools/composition-mocks'
 import { EndgeModule } from '@/features/federation/EndgeModule'
 
 /**
@@ -61,7 +64,8 @@ export class EndgeMock_Module extends EndgeModule {
     if (mock.contentSource === 'code-provider') {
       return mock.codeRef && this._providers.has(mock.codeRef) ? 'connected' : 'missing-provider'
     }
-    if (mock.contentType === 'application/json') {
+    // Содержимое ещё не загружено: формат JSON проверит первое чтение.
+    if (mock.contentType === 'application/json' && !mock.contentDeferred) {
       try {
         JSON.parse(mock.source)
       }
@@ -87,7 +91,7 @@ export class EndgeMock_Module extends EndgeModule {
     const normalizedIdentity = normalizeIdentity(identity)
     const mock = Endge.domain.getMock(normalizedIdentity)
     if (!mock) {
-      throw new Error(`[EndgeMock] Persisted mock document "${normalizedIdentity}" is not loaded.`)
+      throw new Error(`[EndgeMock] Persisted mock document "${normalizedIdentity}" is not loaded. A bundle built for live mode has no Mock data: set includeMocks: true in the Composition to deliver it.`)
     }
 
     if (mock.contentSource === 'code-provider') {
@@ -103,6 +107,10 @@ export class EndgeMock_Module extends EndgeModule {
       return cloneMockValue(value) as T
     }
 
+    if (mock.contentDeferred) {
+      throw new Error(`[EndgeMock] Content of mock "${normalizedIdentity}" is deferred. Await Endge.mock.ensureContents() before reading it.`)
+    }
+
     if (mock.contentType === 'text/plain') {
       return mock.source as T
     }
@@ -114,6 +122,41 @@ export class EndgeMock_Module extends EndgeModule {
       const message = error instanceof Error ? error.message : String(error)
       throw new Error(`[EndgeMock] Mock "${normalizedIdentity}" contains invalid JSON: ${message}`)
     }
+  }
+
+  /**
+   * Догружает содержимое документов, которые источник передал без него.
+   * Возвращает null, если ждать нечего: запуск Runtime остаётся синхронным.
+   */
+  public ensureContents(identities: readonly string[]): Promise<void> | null {
+    const deferred = identities.filter(identity => Endge.domain.getMock(identity)?.contentDeferred)
+    return deferred.length > 0 ? Endge.domainRepository.loadMockContents(deferred) : null
+  }
+
+  /**
+   * Готовит Mock-данные дерева Composition перед его запуском.
+   * `mode` наследует корень дерева; при `forced` он заменяет режимы всех узлов, как в Simulation.
+   */
+  public ensureForComposition(
+    identity: string,
+    mode: EndgeDataMode = Endge.context.dataMode,
+    forced = false,
+  ): Promise<void> | null {
+    // Обход дерева нужен только источнику с отложенным содержимым.
+    if (!Endge.domain.getMocks().some(mock => mock.contentDeferred)) {
+      return null
+    }
+    const root = Endge.program.getCompositionArtifact(identity)
+    if (!root) {
+      return null
+    }
+    const usage = collectCompositionMocks(
+      root,
+      mode,
+      dependency => Endge.program.getArtifactByRef(dependency as ProgramArtifactRef),
+      forced ? mode : null,
+    )
+    return usage.required ? this.ensureContents(usage.identities) : null
   }
 
   /**
