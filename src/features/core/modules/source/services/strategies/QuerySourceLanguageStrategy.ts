@@ -136,6 +136,12 @@ const QUERY_SOURCE_COMPLETIONS: SourceLanguageCompletion[] = [
     detail: 'Тип результата Query output',
   },
   {
+    label: 'responseStatus',
+    kind: 'function',
+    insertText: 'responseStatus()',
+    detail: 'HTTP-код ответа REST',
+  },
+  {
     label: 'response',
     kind: 'function',
     insertText: `response('items')`,
@@ -198,6 +204,12 @@ const QUERY_SOURCE_COMPLETIONS: SourceLanguageCompletion[] = [
     insertText: `field('String')`,
     detail: 'Описание поля',
     documentation: 'Поддерживает chain API: field(...).array().optional().default(...).from(...).',
+  },
+  {
+    label: 'field.file',
+    kind: 'snippet',
+    insertText: 'field(File)',
+    detail: 'Файл для multipart REST, передаваемый при запуске',
   },
   {
     label: 'field.object',
@@ -289,6 +301,7 @@ export class QuerySourceLanguageStrategy implements SourceLanguageStrategy {
       'prop',
       'recordOf',
       'response',
+      'responseStatus',
       'throw',
       'variables',
       ...VALUE_EXPRESSION_FUNCTION_NAMES,
@@ -320,6 +333,8 @@ export class QuerySourceLanguageStrategy implements SourceLanguageStrategy {
       'endpoint',
       'errorPolicy',
       'formUrlencoded',
+      'bodyType',
+      'acceptStatuses',
       'fragments',
       'headers',
       'incremental',

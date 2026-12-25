@@ -39,6 +39,8 @@ export interface QuerySourceRestRequest {
   timeoutMs?: QuerySourceRequestValue<number>
 
   // Отправлять body как application/x-www-form-urlencoded.
+  bodyType?: 'json' | 'multipart' | 'formUrlencoded'
+  acceptStatuses?: number[]
   formUrlencoded?: QuerySourceRequestValue<boolean>
 
   // Безопасный body expression для query source v2.
@@ -90,6 +92,7 @@ export interface QuerySourceMock {
 export type QueryOutputSource
   = | {
     type: 'response'
+    httpStatus?: true
     path: string | null
     expression?: SourceExpressionIR
   }
