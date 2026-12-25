@@ -1,7 +1,7 @@
 {
   "name": "@endge/core",
   "type": "module",
-  "version": "2.11.0-dev.90",
+  "version": "2.12.0-dev.91",
   "private": false,
   "packageManager": "pnpm@8.8.0",
   "license": "Apache-2.0",
@@ -44,7 +44,7 @@
     "@babel/generator": "^7.29.7",
     "@babel/parser": "^7.27.2",
     "@babel/types": "^7.27.1",
-    "@endge/utils": "1.0.0-dev.9",
+    "@endge/utils": "1.0.1-dev.10",
     "@typedworks/federation": "1.0.0-dev.1",
     "@vue/compiler-dom": "^3.5.24",
     "@vue/compiler-sfc": "^3.5.24",

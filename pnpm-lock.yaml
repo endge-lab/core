@@ -15,8 +15,8 @@ dependencies:
     specifier: ^7.27.1
     version: 7.29.7
   '@endge/utils':
-    specifier: 1.0.0-dev.9
-    version: 1.0.0-dev.9
+    specifier: 1.0.1-dev.10
+    version: 1.0.1-dev.10
   '@typedworks/federation':
     specifier: 1.0.0-dev.1
     version: 1.0.0-dev.1
@@ -336,8 +336,8 @@ packages:
       semver: 7.8.5
     dev: true
 
-  /@endge/utils@1.0.0-dev.9:
-    resolution: {integrity: sha512-UAt7gqYtOV6GFMfMtUvkUHoo2BBSFIqp9n9DadPCcEZsGjlc17ouEZZdDvgjdGc24VbH0wQcIZFBetPmN+nLXw==}
+  /@endge/utils@1.0.1-dev.10:
+    resolution: {integrity: sha512-Jl5TcF+ypCa/ayZm+Xv+ensQymqquKJCvDidHR+e3virI6YU4kSTuDvcgigImt+LdvC239g1FMLG/gTXQ1XOCw==}
     dependencies:
       '@date-fns/tz': 1.5.0
       '@microsoft/fetch-event-source': 2.0.1

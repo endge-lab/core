@@ -143,7 +143,7 @@ export class StreamRuntimeHost extends RuntimeHostBase<'stream', RuntimeHostCont
       const connection = simulation!.openStream(this, {
         open: () => {
           if (isCurrent()) {
-            this.setContext({ status: 'running', updatedAt: new Date().toISOString() })
+            this._handleOpen()
           }
         },
         error: (error) => {
@@ -201,7 +201,7 @@ export class StreamRuntimeHost extends RuntimeHostBase<'stream', RuntimeHostCont
     const connection = this._transportFactory.open(runtimeArtifact, {
       open: () => {
         if (isCurrent()) {
-          this.setContext({ status: 'running', updatedAt: new Date().toISOString() })
+          this._handleOpen()
         }
       },
       error: (error) => {
@@ -292,6 +292,15 @@ export class StreamRuntimeHost extends RuntimeHostBase<'stream', RuntimeHostCont
   private _disposeConnection(connection: StreamTransportConnection): void {
     this._closing = Promise.all([this._closing, connection.close()]).then(() => undefined)
     void this._closing.catch(error => this.emit('transport:error', error))
+  }
+
+  /**
+   * Сообщает о каждом открытии соединения, включая переподключения: события за время разрыва
+   * потеряны, и consumer может перечитать данные.
+   */
+  private _handleOpen(): void {
+    this.setContext({ status: 'running', updatedAt: new Date().toISOString() })
+    this.emit('transport:open', undefined)
   }
 
   private _receive(message: StreamTransportMessage, artifact: StreamSourceArtifact): void {
