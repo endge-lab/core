@@ -109,6 +109,65 @@ describe('отмена, пауза и изоляция runtime', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('сообщает о каждом открытии SSE и не считает комментарии сервера ошибкой', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('document', new EventTarget())
+    const encoder = new TextEncoder()
+    const streams: ReadableStreamDefaultController<Uint8Array>[] = []
+    const fetch = vi.fn(async (_: string, init: RequestInit) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      streams.push(controller)
+      controller.enqueue(encoder.encode(': \n\n'))
+      init.signal!.addEventListener('abort', () => {
+        try {
+          controller.error(new DOMException('stopped', 'AbortError'))
+        }
+        catch {}
+      })
+    } }), { headers: { 'content-type': 'text/event-stream' } }))
+    vi.stubGlobal('window', { fetch, setTimeout, clearTimeout })
+    const model = addStream()
+    const payload = Endge.program.getArtifact<StreamSourceArtifact>('stream', model.id)!.payload
+    if (payload.transport.kind !== 'sse') {
+      throw new Error('Ожидался SSE transport')
+    }
+    payload.transport.authMode = 'inherit'
+    Object.assign(payload.events[0], { type: null, typePath: 'type' })
+    const resolveAuth = vi.fn().mockResolvedValue({ profileIdentity: 'test', accessToken: 'token' })
+    const host = Endge.runtime.execute(model, { meta: { streamTransportFactory: new BrowserSseStreamTransportFactory(resolveAuth) } }) as StreamRuntimeHost
+    const opened = vi.fn(() => host.context.status)
+    const eventErrors = vi.fn()
+    host.on('transport:open', opened)
+    host.on('event:error', eventErrors)
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(opened).toHaveBeenCalledTimes(1)
+    expect(opened).toHaveLastReturnedWith('running')
+    expect(host.context.status).toBe('running')
+    streams[0].enqueue(encoder.encode(': \n\n'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(opened).toHaveBeenCalledTimes(1)
+    expect(eventErrors).not.toHaveBeenCalled()
+
+    // Сообщение с данными, но без типа, остаётся ошибкой.
+    streams[0].enqueue(encoder.encode('data: {"value":1}\n\n'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(eventErrors).toHaveBeenCalledTimes(1)
+    expect(host.context.status).toBe('error')
+
+    // Сервер закрыл поток без ошибки: переподключение снова сообщает об открытии.
+    streams[0].close()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(opened).toHaveBeenCalledTimes(2)
+    expect(host.context.status).toBe('running')
+    expect(eventErrors).toHaveBeenCalledTimes(1)
+
+    await Endge.runtime.destroyRuntimeTreeAsync(host.id)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(opened).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('сбрасывает накопленный Stream batch на паузе scope и переподключает dispatch', async () => {
     vi.useFakeTimers()
     const store = createUpdateStoreRuntime({

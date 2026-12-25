@@ -320,7 +320,10 @@ describe('simulation runtime для GraphQL', () => {
     const events = vi.fn()
     stream.on('event', events)
     expect(options).toMatchObject({ type: 'OrderUpdatedData', errors })
+    const opened = vi.fn()
+    stream.on('transport:open', opened)
     callbacks.open()
+    expect(opened).toHaveBeenCalledTimes(1)
     callbacks.message({ sourceEvent: 'message', id: '1:0', data: { orderUpdated: { id: 'o-1', status: 'shipped' } } })
     expect(events).toHaveBeenCalledTimes(1)
     expect(events.mock.calls[0][0]).toMatchObject({
