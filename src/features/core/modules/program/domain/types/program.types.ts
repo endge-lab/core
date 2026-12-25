@@ -151,6 +151,7 @@ export interface ProgramArtifact<TPayload = unknown> {
 export type QueryProgramOutputSource
   = | {
     type: 'response'
+    httpStatus?: true
     path: string | null
     expression?: import('@/features/core/modules/source/domain/types/source-expression.types').SourceExpressionIR
   }
@@ -214,6 +215,8 @@ export interface QueryProgramPayload {
   timeoutMs?: QueryProgramRequestValue<number>
 
   // Отправлять body как application/x-www-form-urlencoded.
+  bodyType?: 'json' | 'multipart' | 'formUrlencoded'
+  acceptStatuses?: number[]
   sendAsFormUrlencoded?: QueryProgramRequestValue<boolean>
 
   // Единственный runtime input contract Query.

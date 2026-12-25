@@ -251,7 +251,21 @@ export class QueryRuntimeHost extends RuntimeHostBase<'query', RuntimeHostContex
     if (options.signal?.aborted) {
       throw new DOMException('Query cancelled.', 'AbortError')
     }
-    if (propsPatch) {
+    const files: Record<string, Blob> = {}
+    const fields = this.getArtifactPayload()?.props.filter(prop => prop.file) ?? []
+    if (fields.length) {
+      const patch = { ...propsPatch }
+      for (const field of fields) {
+        const file = patch[field.key]
+        if (typeof Blob === 'undefined' || !(file instanceof Blob)) {
+          throw new TypeError(`Query prop "${field.key}" requires a File or Blob for this run.`)
+        }
+        files[field.key] = file
+        delete patch[field.key]
+      }
+      this._applyProps(patch, false)
+    }
+    else if (propsPatch) {
       this._applyProps(propsPatch, false)
     }
 
@@ -282,6 +296,7 @@ export class QueryRuntimeHost extends RuntimeHostBase<'query', RuntimeHostContex
     this.setContext({ status: 'running', startedAt, updatedAt: startedAt })
 
     try {
+      let httpStatus: number | undefined
       let graphQLErrors: readonly GraphQLResponseError[] = []
       const response = simulatedResponse
         ? this._readSimulatedResponse(payload, simulatedResponse, (errors) => {
@@ -289,12 +304,20 @@ export class QueryRuntimeHost extends RuntimeHostBase<'query', RuntimeHostContex
           })
         : await Endge.runtime.query.executeArtifact({
             payload,
-            props: this.readInputs(),
+            props: fields.length ? { ...this.readInputs(), ...files } : this.readInputs(),
             signal: abort.signal,
             onGraphQLErrors: (errors) => {
               graphQLErrors = errors
             },
-            observer: options.observer,
+            observer: payload.outputs.some(output => output.source.type === 'response' && output.source.httpStatus)
+              ? {
+                  ...options.observer,
+                  onResponse: (event) => {
+                    httpStatus = event.status
+                    options.observer?.onResponse?.(event)
+                  },
+                }
+              : options.observer,
             // Simulation и Mock выше идут без live-кэша; политика запуска важнее политики ноды.
             cache: options.cache ?? this._cachePolicy,
           })
@@ -317,7 +340,7 @@ export class QueryRuntimeHost extends RuntimeHostBase<'query', RuntimeHostContex
             const path = output.materialization.kind === 'source'
               ? this._requireOutputPath(output.key)
               : this._requireResponseInputPath(output.key)
-            Raph.set(path, Endge.runtime.query.readResponseOutput(output, response, graphQLErrors))
+            Raph.set(path, Endge.runtime.query.readResponseOutput(output, response, graphQLErrors, httpStatus))
           }
           // Ответ является новым поколением данных, даже когда его значения
           // ссылочно или структурно равны предыдущему поколению.
@@ -567,6 +590,9 @@ export class QueryRuntimeHost extends RuntimeHostBase<'query', RuntimeHostContex
     for (const [key, value] of Object.entries(patch)) {
       if (!definitions.has(key)) {
         throw new Error(`[QueryRuntimeHost] unknown prop: ${key}`)
+      }
+      if (definitions.get(key)?.file) {
+        throw new Error(`Query file "${key}" must be passed directly to run().`)
       }
       this._props[key] = value
       this.bindInput(key, { kind: 'literal', value })

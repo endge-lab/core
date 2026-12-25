@@ -176,7 +176,7 @@ function parseDocument(
   const headers = requestNode ? readRequestValue(requestNode, 'headers', {}, diagnostics, readHeadersRequestValue) : {}
   const auth = requestNode ? readRequestValue(requestNode, 'auth', { mode: 'inherit' }, diagnostics, readAuthRequestValue) : { mode: 'inherit' as const }
   const timeoutMs = requestNode ? readOptionalRequestValue(requestNode, 'timeoutMs', diagnostics, readNumberRequestValue) : undefined
-  const propKeys = new Set(props.map(prop => prop.key))
+  const propKeys = new Set(props.filter(prop => !prop.file).map(prop => prop.key))
   if (propsNode && requestNode && (propsNode.start ?? 0) > (requestNode.start ?? 0)) {
     diagnostics.push(createDiagnostic(
       'error',
@@ -201,7 +201,10 @@ function parseDocument(
   }
 
   if (kind === 'graphql') {
-    rejectRequestProperties(requestNode, ['path', 'method', 'formUrlencoded', 'body'], diagnostics, 'graphql')
+    if (props.some(prop => prop.file)) {
+      diagnostics.push(createDiagnostic('error', 'query-file-rest-only', 'field(File) поддерживается только в multipart REST.', 'props'))
+    }
+    rejectRequestProperties(requestNode, ['path', 'method', 'formUrlencoded', 'bodyType', 'acceptStatuses', 'body'], diagnostics, 'graphql')
     const graphQL = requestNode
       ? readGraphQLRequest(requestNode, diagnostics)
       : { document: '', fragments: undefined, operationName: undefined, variables: null, errorPolicy: 'throw' as const }
@@ -230,13 +233,36 @@ function parseDocument(
   const path = requestNode ? readRequestValue(requestNode, 'path', '', diagnostics, readStringRequestValue) : ''
   const method = requestNode ? readRequestValue(requestNode, 'method', 'POST', diagnostics, readStringRequestValue) : 'POST'
   const formUrlencoded = requestNode ? readOptionalRequestValue(requestNode, 'formUrlencoded', diagnostics, readBooleanRequestValue) : undefined
-  validateRequestPropReferences(requestBody, propKeys, diagnostics, 'request.body')
+  const bodyTypeNode = requestNode && readPropertyValue(requestNode, 'bodyType')
+  const format = requestNode && readStringProperty(requestNode, 'bodyType')
+  const bodyType = format === 'json' || format === 'multipart' || format === 'formUrlencoded' ? format : undefined
+  if (bodyTypeNode && (!bodyType || formUrlencoded !== undefined)) {
+    diagnostics.push(createDiagnostic('error', 'query-body-type', 'Укажите один формат bodyType: json, formUrlencoded или multipart, без formUrlencoded.', 'request.bodyType', bodyTypeNode))
+  }
+  if (props.some(prop => prop.file) && bodyType !== 'multipart') {
+    diagnostics.push(createDiagnostic('error', 'query-file-multipart', 'field(File) требует bodyType multipart.', 'props'))
+  }
+  if (bodyType === 'multipart' && (!requestBody || (typeof method === 'string' && !['POST', 'PUT', 'PATCH'].includes(method.toUpperCase())))) {
+    diagnostics.push(createDiagnostic('error', 'query-multipart-body', 'Multipart требует body(...) и метод POST, PUT или PATCH.', 'request.body'))
+  }
+  const statuses = requestNode && readPropertyValue(requestNode, 'acceptStatuses')
+  let acceptStatuses: number[] | undefined
+  if (statuses) {
+    const codes = t.isArrayExpression(statuses) ? statuses.elements.map(item => t.isNumericLiteral(item) ? item.value : NaN) : []
+    if (!codes.length || codes.some(code => !Number.isInteger(code) || code < 200 || code > 599)) {
+      diagnostics.push(createDiagnostic('error', 'query-accept-statuses', 'acceptStatuses ожидает непустой массив HTTP-кодов 200–599.', 'request.acceptStatuses', statuses))
+    }
+    else {
+      acceptStatuses = [...new Set(codes)]
+    }
+  }
+  validateRequestPropReferences(requestBody, new Set(props.map(prop => prop.key)), diagnostics, 'request.body')
   validateRequestPropReferences(path, propKeys, diagnostics, 'request.path')
   validateRequestPropReferences(method, propKeys, diagnostics, 'request.method')
   validateRequestPropReferences(formUrlencoded, propKeys, diagnostics, 'request.formUrlencoded')
   return {
     kind: 'rest',
-    request: { endpoint, path, method, headers, auth, timeoutMs, formUrlencoded, body: requestBody },
+    request: { endpoint, path, method, headers, auth, timeoutMs, formUrlencoded, bodyType, acceptStatuses, body: requestBody },
     ...common,
   }
 }
@@ -272,6 +298,8 @@ function createQueryArtifact(document: QuerySourceDocument): QueryProgramPayload
     headers: document.request.headers,
     auth: document.request.auth,
     timeoutMs: document.request.timeoutMs,
+    ...(document.request.bodyType ? { bodyType: document.request.bodyType } : {}),
+    ...(document.request.acceptStatuses ? { acceptStatuses: document.request.acceptStatuses } : {}),
     sendAsFormUrlencoded: document.request.formUrlencoded,
     props: document.props,
     requestBody: document.request.body ?? null,
@@ -447,11 +475,14 @@ function readProps(
       continue
     }
     declared.add(key)
-    const parsed = compileSourceField(key, property.value, source, diagnostics, `props.${key}`, {
+    const value = property.value
+    const file = t.isCallExpression(value) && t.isIdentifier(value.callee, { name: 'field' })
+      && value.arguments.length === 1 && t.isIdentifier(value.arguments[0], { name: 'File' })
+    const parsed = compileSourceField(key, file ? t.callExpression(t.identifier('field'), [t.stringLiteral('Object')]) : value, source, diagnostics, `props.${key}`, {
       allowInlineTypeExpressions: true,
     })
     if (parsed) {
-      props.push({ ...parsed.field, defaultSource: parsed.defaultSource })
+      props.push({ ...parsed.field, ...(file ? { file: true as const } : {}), defaultSource: parsed.defaultSource })
     }
   }
   return props
@@ -529,7 +560,7 @@ function validateRequestPropReferences(
         diagnostics.push(createDiagnostic('error', 'query-source-request-read', `${sourcePath} не поддерживает read source "${node.source}".`, sourcePath))
       }
       else if (!propKeys.has(node.path)) {
-        diagnostics.push(createDiagnostic('error', 'query-source-request-prop-missing', `Prop "${node.path}" не объявлен в defineProps.`, sourcePath))
+        diagnostics.push(createDiagnostic('error', 'query-source-request-prop-missing', `Prop "${node.path}" не объявлен в defineProps или недоступен здесь. File разрешён только в body.`, sourcePath))
       }
     }
     else if (node.type === 'operation') {
@@ -727,6 +758,13 @@ function readOutputSource(
     return { type: 'output', key: expression.value }
   }
 
+  if (t.isCallExpression(expression) && t.isIdentifier(expression.callee, { name: 'responseStatus' })) {
+    if (kind !== 'rest' || expression.arguments.length) {
+      diagnostics.push(createDiagnostic('error', 'query-response-status', 'responseStatus() доступен только в REST и не принимает аргументов.', sourcePath, expression))
+      return null
+    }
+    return { type: 'response', path: null, httpStatus: true }
+  }
   const isDataCall = t.isCallExpression(expression) && t.isIdentifier(expression.callee, { name: 'data' })
   if (isDataCall && kind !== 'graphql') {
     diagnostics.push(createDiagnostic(

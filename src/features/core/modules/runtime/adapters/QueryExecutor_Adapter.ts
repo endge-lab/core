@@ -79,9 +79,13 @@ export class QueryExecutor_Adapter {
     output: QueryProgramOutput,
     response: unknown,
     graphQLErrors: readonly GraphQLResponseError[] = [],
+    httpStatus?: number,
   ): unknown {
     if (output.source.type !== 'response') {
       throw new Error(`Query output "${output.key}" is not response-backed.`)
+    }
+    if (output.source.httpStatus) {
+      return httpStatus ?? null
     }
     if (output.source.expression) {
       return evaluateSourceExpression(output.source.expression, {
@@ -316,6 +320,13 @@ export class QueryExecutor_Adapter {
       | 'DELETE'
     const headers = this._asHeaders(this._evaluateRequestValue(payload.headers, vars))
 
+    if (payload.bodyType === 'multipart' && !['POST', 'PUT', 'PATCH'].includes(method)) {
+      throw new Error('Multipart requires POST, PUT or PATCH.')
+    }
+    const { acceptStatuses } = payload
+    if (cache && acceptStatuses) {
+      throw new Error('[Query cache] Cached GET controls its own HTTP statuses.')
+    }
     const sourceBody = payload.requestBody
       ? this._evaluateRequestValue(payload.requestBody, vars)
       : {}
@@ -336,7 +347,25 @@ export class QueryExecutor_Adapter {
     else {
       const effectiveBody = this._asRecord(sourceBody)
 
-      if (sendAsFormUrlencoded) {
+      if (payload.bodyType === 'multipart') {
+        const form = new FormData()
+        for (const [key, value] of Object.entries(effectiveBody)) {
+          if (value == null) {
+            continue
+          }
+          if (value instanceof Blob) {
+            form.append(key, value)
+          }
+          else if (['string', 'number', 'boolean'].includes(typeof value)) {
+            form.append(key, String(value))
+          }
+          else {
+            throw new TypeError(`Multipart field "${key}" must be a scalar or Blob.`)
+          }
+        }
+        data = form
+      }
+      else if (payload.bodyType === 'formUrlencoded' || sendAsFormUrlencoded) {
         const form = new URLSearchParams()
         for (const [key, value] of Object.entries(effectiveBody)) {
           if (value === null || value === undefined) {
@@ -353,6 +382,14 @@ export class QueryExecutor_Adapter {
     }
 
     const { scope: authScope, ...authKeys } = await this._applyAuth(auth, headers, (params ??= {}))
+    if (payload.bodyType === 'multipart') {
+      // Границу частей формирует браузер вместе с Content-Type.
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === 'content-type') {
+          delete headers[key]
+        }
+      }
+    }
     if (cache) {
       return await this._runCachedGet({ cache, url, headers, params, timeoutMs, authKeys, authScope, signal, observer })
     }
@@ -362,7 +399,7 @@ export class QueryExecutor_Adapter {
       url,
       headers,
       params,
-      body: data,
+      body: payload.bodyType === 'multipart' ? undefined : data,
       timeoutMs,
       ...authKeys,
     })
@@ -375,6 +412,7 @@ export class QueryExecutor_Adapter {
         headers,
         params,
         data,
+        ...(acceptStatuses ? { validateStatus: (status: number) => acceptStatuses.includes(status) } : {}),
         timeout: timeoutMs,
         signal,
       })

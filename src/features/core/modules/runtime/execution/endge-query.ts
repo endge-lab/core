@@ -61,18 +61,27 @@ export class EndgeQuery {
       throw new Error(`Query artifact has compile errors for "${query.identity ?? query.name ?? query.id}".`)
     }
 
+    // Файлы живут только в вызове run, не в meta, Raph, снимках или кеше.
+    const props = { ...params }
+    const files: Record<string, unknown> = {}
+    for (const prop of artifact.payload.props) {
+      if (prop.file) {
+        files[prop.key] = props[prop.key]
+        delete props[prop.key]
+      }
+    }
     const host = Endge.runtime.execute(query, {
       parent,
       artifactReader: options.artifactReader,
       persistence: 'disabled',
-      meta: { props: params },
+      meta: { props },
     }) as QueryRuntimeHost | null
     if (!host) {
       throw new Error(`Query runtime cannot be created for "${query.identity}".`)
     }
 
     try {
-      return await host.run(undefined, { observer: options.observer, signal: options.signal, cache })
+      return await host.run(Object.keys(files).length ? files : undefined, { observer: options.observer, signal: options.signal, cache })
     }
     finally {
       await Endge.runtime.destroyRuntimeTreeAsync(host.id)
@@ -137,8 +146,9 @@ export class EndgeQuery {
     output: QueryProgramPayload['outputs'][number],
     response: unknown,
     graphQLErrors: readonly GraphQLResponseError[] = [],
+    httpStatus?: number,
   ): unknown {
-    return this._executor.readResponseOutput(output, response, graphQLErrors)
+    return this._executor.readResponseOutput(output, response, graphQLErrors, httpStatus)
   }
 }
 

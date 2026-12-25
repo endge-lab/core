@@ -238,6 +238,8 @@ export type SourceFieldDefaultSource
 
 // Query prop на базе общего field contract.
 export interface QueryProgramProp extends SourceFieldDefinition {
+  // Доступен только на время run(), без привязки к графу и сохранения в снимках.
+  file?: true
   defaultSource?: SourceFieldDefaultSource
 }
 

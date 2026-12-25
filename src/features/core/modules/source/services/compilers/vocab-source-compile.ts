@@ -25,7 +25,7 @@ type Diagnostic = Omit<ProgramDiagnostic, 'entityRef'>
 // Поля REST provider первой версии: те же имена и смысл, что у request REST Query.
 const REST_PROVIDER_FIELDS = new Set(['endpoint', 'path', 'method', 'auth'])
 // Поля REST Query, которые Vocab REST v1 намеренно не принимает: снимок читается одним GET без тела.
-const REST_QUERY_ONLY_FIELDS = new Set(['headers', 'body', 'timeoutMs', 'formUrlencoded', 'document', 'variables', 'operationName'])
+const REST_QUERY_ONLY_FIELDS = new Set(['headers', 'body', 'timeoutMs', 'formUrlencoded', 'bodyType', 'acceptStatuses', 'document', 'variables', 'operationName'])
 const PAYLOAD_PROVIDER_FIELDS = new Set(['baseUrl', 'collection', 'auth'])
 const AUTH_FIELDS = new Set(['mode', 'profile'])
 const CACHE_FIELDS = new Set(['storage'])
